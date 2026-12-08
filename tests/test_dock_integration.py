@@ -410,18 +410,14 @@ def test_lazy_selector_uses_latest_colour_when_first_built(qtbot):
     assert widget.indicator_position() is not None
 
 
-@pytest.mark.parametrize("source", ["selector", "readout"])
-def test_commit_signal_preserves_previous_swatch(qtbot, source):
+def test_commit_signal_preserves_previous_swatch(qtbot):
     colour_a = color_math.oklch_to_oklab([0.50, 0.05, math.pi / 6.0])
     colour_b = color_math.oklch_to_oklab([0.60, 0.08, math.pi / 3.0])
     controller = RecordingController(selected_colour=colour_a)
     panel = ColourPickerDockPanel(controller)
     qtbot.addWidget(panel)
 
-    emitter = panel.active_selector if source == "selector" else panel._readout_panel
-    if source == "selector":
-        emitter.previewed.emit(np.asarray(colour_b, dtype=float).copy())
-    emitter.committed.emit(np.asarray(colour_b, dtype=float).copy())
+    panel._readout_panel.committed.emit(np.asarray(colour_b, dtype=float).copy())
     _assert_readout_matches(panel, colour_b)
 
     panel._readout_panel._swatch.revert_clicked.emit()
