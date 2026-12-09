@@ -5,40 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
 
-import numpy as np
 from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtWidgets
 
 from oklab_colour_picker.app.selector_model_cache import (
     SelectorMode,
     SelectorModelCache,
 )
-from oklab_colour_picker.domain.colour_presentation import PresentedColour
 from oklab_colour_picker.domain.colour_state import ColourIntent
-from oklab_colour_picker.app.controller import ChangeKind, ColourSnapshot
+from oklab_colour_picker.app.controller import ColourListener, ColourSnapshot, FallbackStrategyProvider
 from oklab_colour_picker.models import SelectorModel
 from oklab_colour_picker.ui.readout import ReadoutPanel
 from oklab_colour_picker.ui.selectors.selector import SelectorWidget
-
-
-ColourListener = Callable[[ColourSnapshot], None]
-
-
-class ColourView(Protocol):
-    """The single inbound contract every dock view satisfies.
-
-    The dock broadcasts uniformly through this one method; ``model_factory``
-    is selector-only and ignored by views (e.g. the readout) that have no
-    slice model. There is no per-view branching and no source tag.
-    """
-
-    def show_colour(
-        self,
-        colour: PresentedColour,
-        kind: ChangeKind,
-        *,
-        model_factory: Callable[[], object] | None = None,
-    ) -> None:
-        ...
 
 
 class DockController(Protocol):
@@ -46,10 +23,16 @@ class DockController(Protocol):
     def selected_intent(self) -> ColourIntent | None:
         ...
 
-    def set_preview_colour(self, oklab: ColourIntent | Sequence[float] | None) -> None:
+    def cancel_edit(self) -> None:
         ...
 
-    def request_foreground_commit(self, oklab: ColourIntent | Sequence[float] | None) -> None:
+    def set_preview_colour(self, oklab: ColourIntent | Sequence[float]) -> None:
+        ...
+
+    def request_foreground_commit(self, oklab: ColourIntent | Sequence[float]) -> None:
+        ...
+
+    def request_revert(self) -> None:
         ...
 
     def add_colour_listener(self, listener: ColourListener) -> None:
@@ -58,10 +41,10 @@ class DockController(Protocol):
     def remove_colour_listener(self, listener: ColourListener) -> None:
         ...
 
-    def sync_external_foreground(self, *, force: bool = False) -> bool:
+    def sync_external_foreground(self) -> None:
         ...
 
-    def set_fallback_strategy_provider(self, provider: object) -> None:
+    def set_fallback_strategy_provider(self, provider: FallbackStrategyProvider | None) -> None:
         ...
 
     def reproject(self) -> None:
@@ -117,7 +100,7 @@ MODE_SPECS = {
     ),
 }
 
-DEFAULT_COLOUR = np.array([0.5, 0.0, 0.0], dtype=float)
+DEFAULT_INTENT = ColourIntent.from_lch(0.5, 0.0, 0.0)
 
 
 class ColourPickerDockPanel(QtWidgets.QWidget):
@@ -130,33 +113,32 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
     ) -> None:
         super().__init__(parent)
         self._controller = controller
-        self._view_seed_intent = _intent_or_default(controller.selected_intent)
         self._current_snapshot: ColourSnapshot | None = None
         self._selector_modes = tuple(MODE_SPECS)
         self._tabs = QtWidgets.QTabWidget(self)
-        # SelectorWidget structurally satisfies ColourView; the readout does
-        # too. The dock broadcasts to both through that one contract.
         self._selectors: dict[SelectorMode, SelectorWidget] = {}
         self._selector_model_cache = SelectorModelCache()
         self._readout_panel = ReadoutPanel(self)
-        self._readout_panel.previewed.connect(self._preview_colour)
-        self._readout_panel.committed.connect(self._commit_colour)
+        self._connect_editor(self._readout_panel)
+        self._readout_panel.revert_requested.connect(self._controller.request_revert)
         self._build_selector_tabs()
         self._build_layout()
         self._tabs.currentChanged.connect(self._on_tab_changed)
-        self._controller.set_fallback_strategy_provider(self._active_fallback_strategy)
-        self._controller_subscription = ColourSubscription(controller, self._on_colour_changed)
-        self.destroyed.connect(self._release_controller)
+        self._controller.set_fallback_strategy_provider(
+            lambda intent: self._selector_model_cache.fallback_strategy_for(self.mode, intent)
+        )
+        listener = self._on_colour_changed
+        controller.add_colour_listener(listener)
+
+        def disconnect() -> None:
+            controller.remove_colour_listener(listener)
+            controller.set_fallback_strategy_provider(None)
+
+        self.destroyed.connect(disconnect)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._schedule_post_show_foreground_seed()
-
-    def _schedule_post_show_foreground_seed(self) -> None:
-        QtCore.QTimer.singleShot(0, self._seed_foreground_from_active_view)
-
-    def _seed_foreground_from_active_view(self) -> None:
-        self._controller.sync_external_foreground(force=True)
+        QtCore.QTimer.singleShot(0, self._controller.sync_external_foreground)
 
     @property
     def selector_widgets(self) -> tuple[SelectorWidget, ...]:
@@ -182,7 +164,7 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._tabs.setCurrentIndex(self._tab_index_for_mode(selector_mode))
 
     def set_selected_colour(
-        self, oklab: Sequence[float] | None, *, committed: bool = True
+        self, oklab: Sequence[float], *, committed: bool = True
     ) -> None:
         if committed:
             self._controller.request_foreground_commit(oklab)
@@ -190,19 +172,20 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
             self._controller.set_preview_colour(oklab)
 
     def _on_colour_changed(self, snapshot: ColourSnapshot) -> None:
-        self._show_on_views(snapshot)
-
-    def _show_on_views(self, snapshot: ColourSnapshot) -> None:
         self._current_snapshot = snapshot
-        colour = snapshot.colour
-        self._view_seed_intent = colour.intent
-        self._readout_panel.show_colour(colour, snapshot.kind)
+        self._readout_panel.show_colour(snapshot.colour, snapshot.kind, previous=snapshot.previous)
         for mode, widget in self._selectors.items():
-            widget.show_colour(
-                colour,
-                snapshot.kind,
-                model_factory=self._selector_model_factory(mode, colour),
-            )
+            self._show_on_selector(widget, mode, snapshot)
+
+    def _show_on_selector(
+        self, widget: SelectorWidget, mode: SelectorMode, snapshot: ColourSnapshot
+    ) -> None:
+        colour = snapshot.colour
+        widget.show_colour(
+            colour,
+            snapshot.kind,
+            model_factory=lambda: self._selector_model_cache.model_for(mode, colour.intent),
+        )
 
     def _build_selector_tabs(self) -> None:
         for mode in self._selector_modes:
@@ -214,54 +197,34 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
             self._tabs.addTab(widget, _mode_spec(mode).label)
 
     def _on_tab_changed(self, index: int) -> None:
-        self._ensure_selector_for_tab(index)
-        self._controller.reproject()
-
-    def _ensure_selector_for_tab(self, index: int) -> None:
         if 0 <= index < len(self._selector_modes):
             self._ensure_selector(self._selector_modes[index])
-
-    def _active_fallback_strategy(self, intent: ColourIntent) -> object:
-        """Return the fallback strategy for the front tab's slice at ``intent``."""
-
-        return self._selector_model_cache.fallback_strategy_for(self.mode, intent)
-
-    def _release_controller(self, *_args: object) -> None:
-        self._controller_subscription.disconnect()
-        try:
-            self._controller.set_fallback_strategy_provider(None)
-        except (AttributeError, RuntimeError):
-            pass
+        self._controller.reproject()
 
     def _ensure_selector(self, mode: SelectorMode) -> SelectorWidget:
         existing = self._selectors.get(mode)
         if existing is not None:
             return existing
 
-        seed = self._view_seed_intent
-        widget = _build_selector_widget(
-            mode,
-            self._selector_model_cache.model_for(mode, seed),
-            self,
-        )
-        widget.setObjectName(_mode_spec(mode).object_name)
-        widget.previewed.connect(self._preview_colour)
-        widget.committed.connect(self._commit_colour)
+        snapshot = self._current_snapshot
+        if snapshot:
+            seed = snapshot.colour.intent
+        else:
+            seed = self._controller.selected_intent or DEFAULT_INTENT
+        spec = _mode_spec(mode)
+        widget = spec.widget_factory(self._selector_model_cache.model_for(mode, seed), self)
+        widget.setObjectName(spec.object_name)
+        self._connect_editor(widget)
         self._selectors[mode] = widget
-        if self._current_snapshot is not None:
-            current_colour = self._current_snapshot.colour
-            widget.show_colour(
-                current_colour,
-                self._current_snapshot.kind,
-                model_factory=self._selector_model_factory(mode, current_colour),
-            )
+        if snapshot:
+            self._show_on_selector(widget, mode, snapshot)
 
         index = self._tab_index_for_mode(mode)
         if index < self._tabs.count():
             current_index = self._tabs.currentIndex()
             placeholder = self._tabs.widget(index)
             self._tabs.removeTab(index)
-            self._tabs.insertTab(index, widget, _mode_spec(mode).label)
+            self._tabs.insertTab(index, widget, spec.label)
             if placeholder is not None:
                 placeholder.deleteLater()
             if current_index == index:
@@ -278,50 +241,11 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         layout.addWidget(self._tabs)
         layout.addWidget(self._readout_panel)
 
-    def _selector_model_factory(
-        self,
-        mode: SelectorMode,
-        colour: PresentedColour,
-    ) -> Callable[[], SelectorModel]:
-        return lambda: self._selector_model_cache.model_for(mode, colour.intent)
-
-    def _preview_colour(self, oklab: ColourIntent | Sequence[float] | None) -> None:
-        self._controller.set_preview_colour(oklab)
-
-    def _commit_colour(self, oklab: ColourIntent | Sequence[float] | None) -> None:
-        self._controller.request_foreground_commit(oklab)
-
-
-class ColourSubscription:
-    def __init__(self, controller: DockController, listener: ColourListener) -> None:
-        self._controller = controller
-        self._listener = listener
-        self._connected = True
-        self._controller.add_colour_listener(self._listener)
-
-    def disconnect(self, *_args) -> None:
-        if not self._connected:
-            return
-        try:
-            self._controller.remove_colour_listener(self._listener)
-        except (AttributeError, ValueError, RuntimeError):
-            pass
-        self._connected = False
-
-
-def _build_selector_widget(
-    mode: SelectorMode,
-    model: SelectorModel,
-    parent: QtWidgets.QWidget,
-) -> SelectorWidget:
-    return _mode_spec(mode).widget_factory(model, parent)
+    def _connect_editor(self, editor: SelectorWidget | ReadoutPanel) -> None:
+        editor.previewed.connect(self._controller.set_preview_colour)
+        editor.committed.connect(self._controller.request_foreground_commit)
+        editor.edit_cancelled.connect(self._controller.cancel_edit)
 
 
 def _mode_spec(mode: SelectorMode) -> ModeSpec:
     return MODE_SPECS[mode]
-
-
-def _intent_or_default(intent: ColourIntent | None) -> ColourIntent:
-    if intent is None:
-        return ColourIntent.from_oklab(DEFAULT_COLOUR)
-    return intent

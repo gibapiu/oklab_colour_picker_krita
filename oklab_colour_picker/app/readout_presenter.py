@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from oklab_colour_picker.domain import color_math
 from oklab_colour_picker.domain.colour_presentation import PresentedColour
+from oklab_colour_picker.domain.colour_state import ColourIntent
 
 
 SelectorLch = tuple[float, float, float]
@@ -26,16 +28,16 @@ class ReadoutPresenter:
         self,
         colour: PresentedColour,
         *,
-        previous: PresentedColour | None,
+        previous: ColourIntent | None,
         selector_lch: SelectorLch | None = None,
     ) -> ReadoutDisplay:
-        displayed_lch = colour.selector_lch if selector_lch is None else selector_lch
-        lightness, chroma, hue = displayed_lch
         return ReadoutDisplay(
-            selector_lch=(float(lightness), float(chroma), float(hue)),
+            selector_lch=colour.selector_lch if selector_lch is None else selector_lch,
             srgb8=colour.srgb8,
             out_of_gamut=not colour.in_gamut,
-            revert_hex=None if previous is None else _hex_from_srgb8(previous.srgb8),
+            revert_hex=None if previous is None else _hex_from_srgb8(
+                tuple(color_math.oklab_to_srgb8(previous.paint_oklab))
+            ),
         )
 
 

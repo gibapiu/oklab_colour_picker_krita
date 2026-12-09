@@ -238,7 +238,10 @@ class AxisRow(QtWidgets.QWidget):
         value = self._slider_to_value(position)
         with QtCore.QSignalBlocker(self.spin):
             self.spin.setValue(value)
-        self.valueChanged.emit(value, not self.slider.isSliderDown())
+        if self.slider.isSliderDown():
+            self.valueChanged.emit(value, False)
+        else:
+            self._commit_edit(value)
 
     def _on_slider_pressed(self) -> None:
         self._edit_start_slider_value = self.slider.value()
@@ -248,9 +251,7 @@ class AxisRow(QtWidgets.QWidget):
         if self._edit_start_slider_value == self.slider.value():
             self._cancel_edit()
             return
-        self.valueChanged.emit(self.value(), True)
-        self._edit_start_value = None
-        self._edit_start_slider_value = None
+        self._commit_edit(self.value())
 
     def _on_spin_value_changed(self, value: float) -> None:
         self._begin_edit()
@@ -266,29 +267,41 @@ class AxisRow(QtWidgets.QWidget):
         if math.isclose(value, self._edit_start_value, abs_tol=10 ** -self._decimals):
             self._cancel_edit()
             return
-        self.valueChanged.emit(self.value(), True)
-        self._edit_start_value = None
+        self._commit_edit(value)
 
     def _begin_edit(self) -> None:
         if self._edit_start_value is None:
             self._edit_start_value = self.value()
             self.editStarted.emit()
 
-    def _cancel_edit(self) -> None:
+    def discard_edit(self) -> None:
+        if self._edit_start_value is None:
+            return
         self._edit_start_value = None
         self._edit_start_slider_value = None
+        with QtCore.QSignalBlocker(self.spin), QtCore.QSignalBlocker(self.slider):
+            self.spin.lineEdit().setText(self.spin.textFromValue(self.value()))
+            self.spin.clearFocus()
+            self.slider.setSliderDown(False)
+
+    def _commit_edit(self, value: float) -> None:
+        self._edit_start_value = None
+        self._edit_start_slider_value = None
+        self.valueChanged.emit(value, True)
+
+    def _cancel_edit(self) -> None:
+        self.discard_edit()
         self.editCancelled.emit()
 
     def eventFilter(self, obj, event):  # type: ignore[override]
         if obj is self.spin:
             if event.type() == QtCore.QEvent.Type.FocusIn:
                 self._begin_edit()
-            elif event.type() == QtCore.QEvent.Type.KeyPress and event.key() == QtCore.Qt.Key.Key_Escape:
-                if self._edit_start_value is not None:
-                    self.set_value(self._edit_start_value)
-                self._cancel_edit()
-                self.spin.clearFocus()
-                return True
+            elif event.type() == QtCore.QEvent.Type.KeyPress:
+                if event.key() == QtCore.Qt.Key.Key_Escape:
+                    self._cancel_edit()
+                    return True
+                self._begin_edit()
         return super().eventFilter(obj, event)
 
 

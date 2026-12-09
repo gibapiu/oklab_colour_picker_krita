@@ -1,6 +1,7 @@
 import pytest
 
 from oklab_colour_picker.app.readout_presenter import ReadoutPresenter
+from oklab_colour_picker.domain import color_math
 from oklab_colour_picker.domain.colour_state import ColourIntent
 from tests.helpers import presented_colour
 
@@ -12,10 +13,7 @@ def test_maps_presented_colour_to_complete_readout_display():
         srgb8=(74, 143, 178),
         in_gamut=False,
     )
-    previous = presented_colour(
-        ColourIntent.from_lch(0.40, 0.05, 2.0),
-        srgb8=(17, 34, 51),
-    )
+    previous = ColourIntent.from_oklab(color_math.srgb_to_oklab((1 / 15, 2 / 15, 3 / 15)))
 
     display = presenter.present(current, previous=previous)
 

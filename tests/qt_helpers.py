@@ -43,10 +43,14 @@ def mouse_event(kind: str, position, *, modifiers=_NO_MODIFIER) -> "QtGui.QMouse
     )
 
 
-def key_event(kind: str, key: str, *, modifiers=_NO_MODIFIER) -> "QtGui.QKeyEvent":
+def key_event(
+    kind: str, key: str, *, modifiers=_NO_MODIFIER, autorepeat: bool = False
+) -> "QtGui.QKeyEvent":
     """Key ``"press"|"release"`` event for the named ``key`` (e.g. ``"Right"``)."""
 
-    return QtGui.QKeyEvent(_KEY_TYPES[kind], getattr(QtCore.Qt.Key, f"Key_{key}"), modifiers)
+    return QtGui.QKeyEvent(
+        _KEY_TYPES[kind], getattr(QtCore.Qt.Key, f"Key_{key}"), modifiers, "", autorepeat
+    )
 
 
 def focus_event(

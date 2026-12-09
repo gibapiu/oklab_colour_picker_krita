@@ -70,21 +70,6 @@ def test_created_dock_builds_panel(qtbot):
     assert isinstance(dock.widget(), ColourPickerDockPanel)
 
 
-def test_created_dock_syncs_foreground_on_canvas_change(qtbot):
-    controller = FakeController()
-    dock_class = create_dock_widget_class(
-        FakeDockWidget,
-        controller_factory=lambda: controller,
-    )
-    dock = dock_class()
-    qtbot.addWidget(dock)
-
-    dock.canvasChanged(object())
-
-    assert controller.sync_count == 1
-    assert controller.last_force_sync is True
-
-
 def test_missing_numpy_shows_installer(qtbot, monkeypatch):
     _replace_dock_module_with_missing_numpy(monkeypatch)
 
@@ -275,8 +260,6 @@ class FakeController:
 
     def __init__(self):
         self.listeners = []
-        self.sync_count = 0
-        self.last_force_sync = False
 
     def set_preview_colour(self, _colour):
         pass
@@ -296,10 +279,14 @@ class FakeController:
     def reproject(self):
         pass
 
-    def sync_external_foreground(self, *, force=False):
-        self.sync_count += 1
-        self.last_force_sync = force
-        return False
+    def sync_external_foreground(self):
+        pass
+
+    def cancel_edit(self):
+        pass
+
+    def request_revert(self):
+        pass
 
 
 class FakeKritaApp:

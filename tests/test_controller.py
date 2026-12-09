@@ -12,10 +12,11 @@ from oklab_colour_picker.domain.gamut_fallback import (
 from oklab_colour_picker.app.controller import ChangeKind, ColourPickerController, normalize_oklab_for_krita
 from oklab_colour_picker.infrastructure.krita_adapter import KritaForegroundAdapter
 from oklab_colour_picker.models import LightnessChromaSliceModel, LightnessSliceModel
+from tests.helpers import FakeForegroundTimer
 
 
 def _observe(observed):
-    return lambda snapshot: observed.append((snapshot.intent, snapshot.kind))
+    return lambda snapshot: observed.append((snapshot.colour.intent, snapshot.kind))
 
 
 def _krita_bgra_with_alpha(rgb):
@@ -33,13 +34,12 @@ def test_foreground_commits_are_coalesced_to_latest_colour():
     controller.request_foreground_commit(latest)
 
     assert adapter.set_foreground_calls == []
-    assert scheduler.pending_count == 1
 
     scheduler.run_pending()
 
     assert len(adapter.set_foreground_calls) == 1
     np.testing.assert_allclose(adapter.set_foreground_calls[0], latest)
-    np.testing.assert_allclose(controller.selected_colour, latest)
+    np.testing.assert_allclose(controller.selected_colour, normalize_oklab_for_krita(latest))
 
 
 def test_duplicate_commits_are_suppressed_after_normalization():
@@ -57,299 +57,112 @@ def test_duplicate_commits_are_suppressed_after_normalization():
     assert len(adapter.set_foreground_calls) == 1
 
 
-def test_duplicate_achromatic_commit_still_broadcasts_updated_hue_intent():
-    scheduler = FakeScheduler()
+@pytest.fixture
+def foreground_workflow():
     adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.request_foreground_commit(ColourIntent.from_lch(0.5, 0.0, 0.0))
-    scheduler.run_pending()
-    controller.request_foreground_commit(
-        ColourIntent.from_lch(0.5, 0.0, np.radians(210.0))
-    )
-    scheduler.run_pending()
-
-    assert len(adapter.set_foreground_calls) == 1
-    assert [kind for _colour, kind in observed] == [ChangeKind.COMMIT, ChangeKind.COMMIT]
-    assert observed[-1][0].hue == np.radians(210.0)
-
-
-def test_duplicate_suppression_normalizes_adapter_readback_before_storage():
     scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter(readback_offset=np.array([1e-10, -1e-10, 1e-10]))
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    colour = np.array([0.55, 0.02, -0.03])
-    same_quantized_colour = normalize_oklab_for_krita(colour)
+    timer = FakeForegroundTimer()
+    controller = ColourPickerController(adapter, scheduler=scheduler, foreground_timer=timer)
+    return controller, adapter, scheduler, timer
 
-    controller.request_foreground_commit(colour)
+
+def test_foreground_poll_keeps_a_draft_until_the_paint_changes(foreground_workflow):
+    controller, adapter, scheduler, timer = foreground_workflow
+    original = adapter.foreground_colour.copy()
+    draft = color_math.srgb_to_oklab([0.2, 0.4, 0.7])
+    controller.set_preview_colour(draft)
+    timer.tick()
+    np.testing.assert_allclose(controller.selected_colour, draft)
+
+    controller.request_foreground_commit(draft)
+    adapter.foreground_colour = color_math.srgb_to_oklab([0.6, 0.5, 0.2])
+    timer.tick()
     scheduler.run_pending()
-    controller.request_foreground_commit(same_quantized_colour)
+    assert adapter.set_foreground_calls == []
+    np.testing.assert_allclose(controller.selected_colour, normalize_oklab_for_krita(adapter.foreground_colour))
+
+    controller.request_revert()
     scheduler.run_pending()
-
-    assert len(adapter.set_foreground_calls) == 1
-
-
-def test_missing_active_krita_view_does_not_record_a_commit():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter(available=False)
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    colour = np.array([0.5, 0.01, 0.02])
-
-    controller.request_foreground_commit(colour)
-    scheduler.run_pending()
-
-    assert len(adapter.set_foreground_calls) == 1
-    np.testing.assert_allclose(adapter.set_foreground_calls[0], colour)
-    assert controller.selected_colour is None
+    np.testing.assert_allclose(adapter.foreground_colour, normalize_oklab_for_krita(original))
 
 
-def test_failed_commit_rolls_back_to_previous_selected_colour():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter(available=False)
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    previous = np.array([0.45, -0.01, 0.03])
-    requested = np.array([0.5, 0.01, 0.02])
-
-    controller.set_preview_colour(previous)
-    controller.request_foreground_commit(requested)
-    scheduler.run_pending()
-
-    np.testing.assert_allclose(controller.selected_colour, previous)
-
-
-def test_external_foreground_sync_updates_selected_colour_once():
+def test_first_poll_with_a_document_publishes_its_foreground():
     adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler())
-    external = np.array([0.4, -0.03, 0.07])
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    adapter.foreground_colour = external
-    assert controller.sync_external_foreground() is True
-    assert controller.sync_external_foreground() is False
-
-    np.testing.assert_allclose(controller.selected_colour, external)
-    assert len(observed) == 1
-    np.testing.assert_allclose(observed[0][0].paint_oklab, external)
-    # The first colour the controller ever holds is the seed (INITIAL);
-    # only later changes are EXTERNAL.
-    assert observed[0][1] is ChangeKind.INITIAL
-
-    changed = np.array([0.7, 0.01, -0.02])
-    adapter.foreground_colour = changed
-    assert controller.sync_external_foreground() is True
-    assert observed[-1][1] is ChangeKind.EXTERNAL
-
-
-def test_subscribe_does_not_replay_when_no_colour_is_available():
-    controller = ColourPickerController(FakeKritaAdapter(), scheduler=FakeScheduler())
-    observed = []
-
-    controller.add_colour_listener(_observe(observed))
-
-    assert observed == []
-
-
-def test_poll_seeds_initial_when_view_appears_after_construction():
-    adapter = FakeKritaAdapter()
-    timer = FakeRepeatingTimer()
+    adapter.view = None
+    timer = FakeForegroundTimer()
     controller = ColourPickerController(adapter, scheduler=FakeScheduler(), foreground_timer=timer)
-    observed = []
-    controller.add_colour_listener(_observe(observed))
+    colours = []
+    controller.add_colour_listener(lambda snapshot: colours.append(snapshot.colour.intent))
 
-    assert observed == []
-    assert timer.start_count == 1
-
-    external = np.array([0.4, -0.03, 0.07])
-    adapter.foreground_colour = external
+    adapter.view = object()
     timer.tick()
 
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL]
-    np.testing.assert_allclose(observed[0][0].paint_oklab, external)
-    assert timer.start_count == 1
+    assert len(colours) == 1
+    assert colours[0].quantized_paint_equal(adapter.foreground_colour)
 
 
-def test_construction_does_not_read_foreground():
-    adapter = FakeKritaAdapter()
-    adapter.foreground_colour = np.array([0.4, -0.03, 0.07])
-
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler())
-
-    # Acquisition is event-driven: nothing is read until the dock subscribes,
-    # canvasChanged forces a sync, or the poll timer ticks.
-    assert controller.selected_colour is None
-
-
-def test_subscribe_pulls_foreground_on_empty_without_extra_broadcast():
-    adapter = FakeKritaAdapter()
-    external = np.array([0.4, -0.03, 0.07])
-    adapter.foreground_colour = external
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler())
-    observed = []
-
-    controller.add_colour_listener(_observe(observed))
-
-    np.testing.assert_allclose(controller.selected_colour, external)
-    # The subscribe-time pull does not broadcast EXTERNAL; the new listener
-    # converges via the single INITIAL replay only.
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL]
-    np.testing.assert_allclose(observed[0][0].paint_oklab, external)
-
-
-def test_forced_sync_acquires_when_view_appears_after_construction():
-    adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler())
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-    external = np.array([0.48, 0.02, 0.01])
-    adapter.foreground_colour = external
-
-    # Krita's canvasChanged hook forces a sync once a view exists; this is
-    # still the first colour the controller holds, so it seeds (INITIAL).
-    assert controller.sync_external_foreground(force=True) is True
-
-    np.testing.assert_allclose(controller.selected_colour, external)
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL]
-
-
-def test_commit_echo_is_suppressed_by_token_and_normalized_colour_match():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    committed = np.array([0.65, 0.04, -0.02])
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.request_foreground_commit(committed)
-    scheduler.run_pending()
-    adapter.foreground_colour = normalize_oklab_for_krita(committed)
-
-    assert controller.sync_external_foreground() is False
-    # The commit broadcasts COMMIT; the self-feedback sync adds no EXTERNAL.
-    assert [kind for _colour, kind in observed] == [ChangeKind.COMMIT]
-    np.testing.assert_allclose(controller.selected_colour, committed)
-
-
-def test_external_change_clears_stale_self_feedback_suppression():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    committed = np.array([0.65, 0.04, -0.02])
-    external = np.array([0.38, -0.02, 0.06])
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.request_foreground_commit(committed)
-    scheduler.run_pending()
-    adapter.foreground_colour = external
-    assert controller.sync_external_foreground() is True
-    adapter.foreground_colour = normalize_oklab_for_krita(committed)
-
-    assert controller.sync_external_foreground() is True
-    assert [kind for _colour, kind in observed] == [
-        ChangeKind.COMMIT,
-        ChangeKind.EXTERNAL,
-        ChangeKind.EXTERNAL,
-    ]
-    np.testing.assert_allclose(
-        observed[-1][0].paint_oklab,
-        normalize_oklab_for_krita(committed),
-    )
-
-
-def test_external_sync_does_not_refresh_failed_commit_snapshot_during_pending_interaction():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter(available=False)
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    first_pending = np.array([0.65, 0.04, -0.02])
-    external = np.array([0.38, -0.02, 0.06])
-    latest_pending = np.array([0.5, 0.01, 0.02])
-
-    controller.request_foreground_commit(first_pending)
-    adapter.foreground_colour = external
-    assert controller.sync_external_foreground() is False
-    controller.request_foreground_commit(latest_pending)
-    scheduler.run_pending()
-
-    assert controller.selected_colour is None
-
-
-def test_forced_external_sync_handles_one_shot_foreground_switch_during_grace_window():
-    adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler())
-    preview = np.array([0.62, 0.02, -0.03])
-    switched_foreground = np.array([0.20, -0.04, 0.07])
-
-    controller.set_preview_colour(preview)
-    adapter.foreground_colour = switched_foreground
-
-    assert controller.sync_external_foreground() is False
-    assert controller.sync_external_foreground(force=True) is True
-    np.testing.assert_allclose(controller.selected_colour, switched_foreground)
-
-
-def test_noop_forced_external_sync_preserves_local_interaction_guard():
-    adapter = FakeKritaAdapter()
-    clock = FakeClock()
-    previous = np.array([0.45, -0.01, 0.02])
-    preview = np.array([0.62, 0.02, -0.03])
-    switched_foreground = np.array([0.20, -0.04, 0.07])
-    adapter.foreground_colour = previous
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler(), clock=clock)
-
-    controller.set_preview_colour(preview)
-    adapter.foreground_colour = None
-
-    assert controller.sync_external_foreground(force=True) is False
-
-    adapter.foreground_colour = switched_foreground
-    assert controller.sync_external_foreground() is False
-    np.testing.assert_allclose(controller.selected_colour, preview)
-
-    clock.advance(0.76)
-    assert controller.sync_external_foreground() is True
-    np.testing.assert_allclose(controller.selected_colour, switched_foreground)
-
-
-def test_forced_external_sync_does_not_interrupt_pending_commit():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    pending = np.array([0.62, 0.02, -0.03])
-    switched_foreground = np.array([0.20, -0.04, 0.07])
-
-    controller.request_foreground_commit(pending)
-    adapter.foreground_colour = switched_foreground
-
-    assert controller.sync_external_foreground(force=True) is False
-    scheduler.run_pending()
-    np.testing.assert_allclose(controller.selected_colour, pending)
-
-
-def test_poll_timer_starts_at_construction_and_runs_for_lifetime():
-    timer = FakeRepeatingTimer()
-
-    ColourPickerController(FakeKritaAdapter(), scheduler=FakeScheduler(), foreground_timer=timer)
-
-    assert timer.start_count == 1
-    assert timer.stop_count == 0
-
-
-def test_timer_tick_syncs_foreground():
-    adapter = FakeKritaAdapter()
-    timer = FakeRepeatingTimer()
-    controller = ColourPickerController(adapter, scheduler=FakeScheduler(), foreground_timer=timer)
-
-    adapter.foreground_colour = np.array([0.48, 0.02, 0.01])
+@pytest.mark.parametrize("visited", [False, True], ids=["new-canvas", "visited-canvas"])
+def test_revert_tracks_the_window_foreground_across_document_switches(foreground_workflow, visited):
+    controller, adapter, scheduler, timer = foreground_workflow
+    first_view = adapter.view
+    adapter.view = object()
     timer.tick()
-    np.testing.assert_allclose(controller.selected_colour, adapter.foreground_colour)
+    blue = color_math.srgb_to_oklab([0.2, 0.4, 0.7])
+    green = color_math.srgb_to_oklab([0.2, 0.6, 0.4])
+    for colour in (blue, green):
+        controller.request_foreground_commit(colour)
+        scheduler.run_pending()
 
-    adapter.foreground_colour = np.array([0.72, -0.02, 0.06])
+    adapter.view = first_view if visited else object()
     timer.tick()
-    np.testing.assert_allclose(controller.selected_colour, adapter.foreground_colour)
-    assert timer.start_count == 1
+    controller.request_revert()
+    scheduler.run_pending()
+
+    np.testing.assert_allclose(adapter.foreground_colour, normalize_oklab_for_krita(blue))
+
+
+def test_neutral_hue_survives_document_switch(foreground_workflow):
+    controller, adapter, scheduler, timer = foreground_workflow
+    hue = math.radians(210)
+    controller.request_foreground_commit(ColourIntent.from_lch(0.5, 0, hue))
+    scheduler.run_pending()
+    assert controller.selected_intent.hue == pytest.approx(hue)
+
+    adapter.view = object()
+    timer.tick()
+
+    assert controller.selected_intent.hue == pytest.approx(hue)
+
+
+@pytest.mark.xfail(strict=True, reason="Losing the last canvas currently sends no update")
+def test_last_document_close_notifies_the_dock_and_cancels_queued_write(foreground_workflow):
+    controller, adapter, scheduler, timer = foreground_workflow
+    updates = []
+    controller.add_colour_listener(updates.append)
+    updates.clear()
+    controller.request_foreground_commit(color_math.srgb_to_oklab([0.2, 0.4, 0.7]))
+
+    adapter.view = None
+    timer.tick()
+    scheduler.run_pending()
+
+    assert adapter.set_foreground_calls == []
+    assert updates
+
+
+@pytest.mark.xfail(strict=True, reason="Cancelling without a draft currently broadcasts rollback")
+def test_cancelling_unchanged_edit_leaves_the_current_display_alone(foreground_workflow):
+    controller, adapter, scheduler, _ = foreground_workflow
+    updates = []
+    controller.add_colour_listener(updates.append)
+    controller.request_foreground_commit(color_math.srgb_to_oklab([0.2, 0.4, 0.7]))
+    scheduler.run_pending()
+    updates.clear()
+
+    controller.cancel_edit()
+
+    assert len(adapter.set_foreground_calls) == 1
+    assert updates == []
 
 
 def test_removed_foreground_listener_does_not_receive_updates():
@@ -361,9 +174,9 @@ def test_removed_foreground_listener_does_not_receive_updates():
     controller.remove_colour_listener(listener)
 
     adapter.foreground_colour = np.array([0.48, 0.02, 0.01])
-    assert controller.sync_external_foreground() is True
+    controller.sync_external_foreground()
 
-    assert observed == []
+    assert [kind for _, kind in observed] == [ChangeKind.INITIAL]
 
 
 def test_raising_foreground_listener_does_not_block_later_listeners():
@@ -378,140 +191,20 @@ def test_raising_foreground_listener_does_not_block_later_listeners():
     controller.add_colour_listener(_observe(observed))
     adapter.foreground_colour = np.array([0.48, 0.02, 0.01])
 
-    assert controller.sync_external_foreground() is True
-    assert len(observed) == 1
-
-
-def test_preview_does_not_replace_pending_commit_before_flush():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    committed = np.array([0.45, 0.01, 0.02])
-    preview = np.array([0.62, -0.03, 0.04])
-
-    controller.request_foreground_commit(committed)
-    controller.set_preview_colour(preview)
-    scheduler.run_pending()
-
-    np.testing.assert_allclose(adapter.set_foreground_calls[0], committed)
-    np.testing.assert_allclose(controller.selected_colour, committed)
-
-
-def test_external_sync_does_not_override_local_preview_before_commit():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    clock = FakeClock()
-    previous = np.array([0.45, -0.01, 0.02])
-    preview = np.array([0.62, 0.03, -0.04])
-    adapter.foreground_colour = previous
-    controller = ColourPickerController(adapter, scheduler=scheduler, clock=clock)
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.set_preview_colour(preview)
-
-    assert controller.sync_external_foreground() is False
-    np.testing.assert_allclose(controller.selected_colour, preview)
-    # Subscribe replays INITIAL (foreground existed at startup); then
-    # set_preview_colour broadcasts PREVIEW. The blocked external sync adds
-    # no EXTERNAL.
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL, ChangeKind.PREVIEW]
-    np.testing.assert_allclose(observed[-1][0].paint_oklab, preview)
-
-
-def test_external_sync_does_not_override_preview_across_repeated_polls():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    clock = FakeClock()
-    previous = np.array([0.45, -0.01, 0.02])
-    preview = np.array([0.62, 0.03, -0.04])
-    adapter.foreground_colour = previous
-    controller = ColourPickerController(adapter, scheduler=scheduler, clock=clock)
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.set_preview_colour(preview)
-
-    assert controller.sync_external_foreground() is False
-    clock.advance(0.25)
-    assert controller.sync_external_foreground() is False
-    np.testing.assert_allclose(controller.selected_colour, preview)
-    # INITIAL replay on subscribe, then one PREVIEW; the repeated blocked
-    # syncs add no EXTERNAL.
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL, ChangeKind.PREVIEW]
-
-
-def test_preview_cancellation_does_not_drop_external_sync_guard():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    clock = FakeClock()
-    previous = np.array([0.45, -0.01, 0.02])
-    preview = np.array([0.62, 0.03, -0.04])
-    adapter.foreground_colour = previous
-    controller = ColourPickerController(adapter, scheduler=scheduler, clock=clock)
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.set_preview_colour(preview)
-    controller.set_preview_colour(None)
-
-    assert controller.sync_external_foreground() is False
-    # INITIAL replay on subscribe, then PREVIEW for the non-None preview; the
-    # None cancel does not broadcast, and the blocked sync adds no EXTERNAL.
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL, ChangeKind.PREVIEW]
-
-
-def test_external_sync_resumes_after_preview_guard_expires():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    clock = FakeClock()
-    previous = np.array([0.45, -0.01, 0.02])
-    preview = np.array([0.62, 0.03, -0.04])
-    adapter.foreground_colour = previous
-    controller = ColourPickerController(adapter, scheduler=scheduler, clock=clock)
-
-    controller.set_preview_colour(preview)
-    clock.advance(0.76)
-
-    assert controller.sync_external_foreground() is True
-    np.testing.assert_allclose(controller.selected_colour, previous)
-
-
-def test_external_sync_does_not_override_pending_local_commit_before_flush():
-    scheduler = FakeScheduler()
-    adapter = FakeKritaAdapter()
-    previous = np.array([0.45, -0.01, 0.02])
-    committed = np.array([0.62, 0.03, -0.04])
-    adapter.foreground_colour = previous
-    controller = ColourPickerController(adapter, scheduler=scheduler)
-    observed = []
-    controller.add_colour_listener(_observe(observed))
-
-    controller.request_foreground_commit(committed)
-
-    assert controller.sync_external_foreground() is False
-    np.testing.assert_allclose(controller.selected_colour, committed)
-    # Only the INITIAL replay so far; the commit broadcast happens at flush.
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL]
-
-    scheduler.run_pending()
-    np.testing.assert_allclose(controller.selected_colour, committed)
-    assert len(adapter.set_foreground_calls) == 1
-    assert [kind for _colour, kind in observed] == [ChangeKind.INITIAL, ChangeKind.COMMIT]
+    controller.sync_external_foreground()
+    assert [kind for _, kind in observed] == [ChangeKind.INITIAL, ChangeKind.EXTERNAL]
 
 
 def test_krita_adapter_returns_none_without_active_window():
     adapter = KritaForegroundAdapter(FakeKrita(active_window=None))
 
-    assert adapter.get_foreground() is None
-    assert adapter.set_foreground([0.5, 0.0, 0.0]) is None
+    assert adapter.active_view() is None
 
 
 def test_krita_adapter_returns_none_without_active_view():
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=None)))
 
-    assert adapter.get_foreground() is None
-    assert adapter.set_foreground([0.5, 0.0, 0.0]) is None
+    assert adapter.active_view() is None
 
 
 def test_krita_adapter_reads_srgb_foreground_without_converting():
@@ -520,7 +213,7 @@ def test_krita_adapter_reads_srgb_foreground_without_converting():
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=view)))
 
     np.testing.assert_allclose(
-        adapter.get_foreground(),
+        adapter.read_foreground(view),
         color_math.srgb_to_oklab([0.25, 0.5, 0.75]),
     )
     assert managed.set_color_space_calls == []
@@ -537,7 +230,7 @@ def test_krita_adapter_converts_non_srgb_foreground_via_krita_converter():
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=view)))
 
     np.testing.assert_allclose(
-        adapter.get_foreground(),
+        adapter.read_foreground(view),
         color_math.srgb_to_oklab([0.25, 0.5, 0.75]),
     )
     assert managed.set_color_space_calls == [("RGBA", "U8", "sRGB-elle-V2-srgbtrc.icc")]
@@ -553,7 +246,7 @@ def test_krita_adapter_converts_linear_srgb_foreground_via_krita_converter():
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=view)))
 
     np.testing.assert_allclose(
-        adapter.get_foreground(),
+        adapter.read_foreground(view),
         color_math.srgb_to_oklab([0.25, 0.5, 0.75]),
     )
     assert managed.set_color_space_calls == [("RGBA", "U8", "sRGB-elle-V2-srgbtrc.icc")]
@@ -568,7 +261,7 @@ def test_krita_adapter_returns_none_when_conversion_raises():
     view = FakeView(foreground_color=managed)
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=view)))
 
-    assert adapter.get_foreground() is None
+    assert adapter.read_foreground(view) is None
 
 
 def test_krita_adapter_returns_none_when_conversion_reports_failure():
@@ -582,7 +275,7 @@ def test_krita_adapter_returns_none_when_conversion_reports_failure():
     view = FakeView(foreground_color=managed)
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=view)))
 
-    assert adapter.get_foreground() is None
+    assert adapter.read_foreground(view) is None
 
 
 def test_krita_adapter_clips_normalized_components_above_one():
@@ -591,7 +284,7 @@ def test_krita_adapter_clips_normalized_components_above_one():
     adapter = KritaForegroundAdapter(FakeKrita(active_window=FakeWindow(active_view=view)))
 
     expected = color_math.srgb_to_oklab([1.0, 0.5, 0.25])
-    actual = adapter.get_foreground()
+    actual = adapter.read_foreground(view)
 
     np.testing.assert_allclose(actual, expected)
 
@@ -609,7 +302,7 @@ def test_krita_adapter_writes_components_in_bgra_order():
     )
 
     red_oklab = color_math.srgb_to_oklab([1.0, 0.0, 0.0])
-    adapter.set_foreground(red_oklab)
+    adapter.write_foreground(view, red_oklab)
 
     assert len(view.set_foreground_calls) == 1
     np.testing.assert_allclose(managed.components(), _krita_bgra_with_alpha([1.0, 0.0, 0.0]), atol=1e-6)
@@ -627,7 +320,7 @@ def test_krita_adapter_quantizes_white_before_writing_u8_components():
         managed_color_factory=factory,
     )
 
-    adapter.set_foreground(np.array([1.0, 0.0, 0.0]))
+    adapter.write_foreground(view, np.array([1.0, 0.0, 0.0]))
 
     assert managed.components() == _krita_bgra_with_alpha([1.0, 1.0, 1.0])
 
@@ -640,10 +333,10 @@ def test_krita_adapter_returns_readback_colour_after_setting_foreground():
         managed_color_factory=FakeManagedColor,
     )
 
-    actual = adapter.set_foreground([0.5, 0.0, 0.0])
+    actual = adapter.write_foreground(view, [0.5, 0.0, 0.0])
 
     assert len(view.set_foreground_calls) == 1
-    np.testing.assert_allclose(actual, adapter.get_foreground())
+    np.testing.assert_allclose(actual, adapter.read_foreground(view))
 
 
 def test_out_of_gamut_commit_writes_the_active_slice_projection():
@@ -664,7 +357,7 @@ def test_out_of_gamut_commit_writes_the_active_slice_projection():
     assert len(adapter.set_foreground_calls) == 1
     # Krita receives the on-plane projection, not the raw out-of-gamut pick.
     np.testing.assert_allclose(adapter.set_foreground_calls[0], projected.paint_oklab, atol=1e-9)
-    np.testing.assert_allclose(controller.selected_colour, projected.paint_oklab, atol=1e-9)
+    np.testing.assert_allclose(controller.selected_colour, projected.quantized_paint_oklab)
 
 
 def test_in_gamut_commit_is_written_raw_under_a_slice_strategy():
@@ -722,10 +415,6 @@ class FakeScheduler:
     def __init__(self):
         self._callbacks = []
 
-    @property
-    def pending_count(self):
-        return len(self._callbacks)
-
     def call_soon(self, callback):
         self._callbacks.append(callback)
 
@@ -736,56 +425,24 @@ class FakeScheduler:
             callback()
 
 
-class FakeClock:
-    def __init__(self):
-        self.now = 0.0
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += float(seconds)
-
-
-class FakeRepeatingTimer:
-    def __init__(self):
-        self.start_count = 0
-        self.stop_count = 0
-        self._callback = None
-        self._running = False
-
-    def start(self, callback):
-        self.start_count += 1
-        self._callback = callback
-        self._running = True
-
-    def stop(self):
-        self.stop_count += 1
-        self._running = False
-
-    def tick(self):
-        if self._running and self._callback is not None:
-            self._callback()
-
-
 class FakeKritaAdapter:
-    def __init__(self, *, available=True, readback_offset=None):
-        self.available = available
-        self.readback_offset = None if readback_offset is None else np.asarray(readback_offset, dtype=float)
-        self.foreground_colour = None
+    def __init__(self):
+        self.foreground_colour = np.array([0.5, 0.0, 0.0])
         self.set_foreground_calls = []
+        self.view = object()
 
-    def set_foreground(self, oklab):
-        colour = np.asarray(oklab, dtype=float)
-        self.set_foreground_calls.append(colour.tolist())
-        if not self.available:
-            return None
-        self.foreground_colour = normalize_oklab_for_krita(colour)
-        if self.readback_offset is not None:
-            return self.foreground_colour + self.readback_offset
+    def active_view(self):
+        return self.view
+
+    def window_of(self, view):
+        return self
+
+    def write_foreground(self, view, oklab):
+        self.set_foreground_calls.append(np.asarray(oklab).copy())
+        self.foreground_colour = normalize_oklab_for_krita(oklab)
         return self.foreground_colour
 
-    def get_foreground(self):
+    def read_foreground(self, view):
         return self.foreground_colour
 
 

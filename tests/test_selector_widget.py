@@ -63,16 +63,14 @@ def test_cold_start_invalid_release_does_not_commit(qtbot):
     widget.show()
 
     commits = []
-    previews = []
     widget.committed.connect(lambda c, _cs=commits: _cs.append(_paint_of(c)))
-    widget.previewed.connect(lambda c, _ps=previews: _ps.append(_paint_of(c)))
 
     invalid_corner = QtCore.QPoint(0, 0)
     send_mouse(widget, "press", invalid_corner)
     send_mouse(widget, "release", invalid_corner)
 
     assert commits == []
-    assert previews and all(p is None for p in previews)
+    assert widget.selected_colour is None
 
 
 def test_warm_off_leaf_press_snaps_and_commits(qtbot):

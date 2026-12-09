@@ -7,7 +7,6 @@ from collections.abc import Callable, Sequence
 import numpy as np
 
 from oklab_colour_picker.domain import color_math
-from oklab_colour_picker.app.controller import normalize_oklab_for_krita
 
 
 SRGB_COLOR_MODEL = "RGBA"
@@ -16,8 +15,6 @@ SRGB_COLOR_PROFILE = "sRGB-elle-V2-srgbtrc.icc"
 
 
 class QtSingleShotScheduler:
-    """Coalesce work onto the next Qt event-loop turn."""
-
     def call_soon(self, callback: Callable[[], None]) -> None:
         from oklab_colour_picker.infrastructure.qt_facade import QtCore
 
@@ -45,6 +42,9 @@ class QtForegroundTimer:
 
     def stop(self) -> None:
         self._timer.stop()
+        if self._connection is not None:
+            self._timer.timeout.disconnect(self._connection)
+            self._connection = None
 
 
 class KritaForegroundAdapter:
@@ -54,36 +54,27 @@ class KritaForegroundAdapter:
         self._krita = krita_instance if krita_instance is not None else _krita_instance()
         self._managed_color_factory = managed_color_factory
 
-    def set_foreground(self, oklab: Sequence[float]) -> np.ndarray | None:
-        view = self._active_view()
-        if view is None:
-            return None
-
+    def write_foreground(self, view, oklab: Sequence[float]) -> np.ndarray | None:
         srgb = color_math.oklab_to_srgb8(oklab).astype(float) / 255.0
-        managed = _managed_color_from_srgb(srgb, self._managed_color_factory)
-        view.setForeGroundColor(managed)
-        readback = self.get_foreground()
-        return readback if readback is not None else normalize_oklab_for_krita(oklab)
-
-    def get_foreground(self) -> np.ndarray | None:
-        view = self._active_view()
-        if view is None:
+        try:
+            managed = _managed_color_from_srgb(srgb, self._managed_color_factory)
+            view.setForeGroundColor(managed)
+        except RuntimeError:
             return None
+        return self.read_foreground(view)
 
-        foreground_color = view.foregroundColor()
-        components = _srgb_components_from_managed_color(foreground_color)
+    def read_foreground(self, view) -> np.ndarray | None:
+        components = _srgb_components_from_managed_color(view.foregroundColor())
         if components is None:
             return None
-        return color_math.srgb_to_oklab(np.asarray(components[:3], dtype=float))
+        return color_math.srgb_to_oklab(np.asarray(components, dtype=float))
 
-    def _active_view(self):
-        if self._krita is None:
-            return None
+    def active_view(self):
+        active_window = self._krita.activeWindow()
+        return None if active_window is None else active_window.activeView()
 
-        active_window = getattr(self._krita, "activeWindow", lambda: None)()
-        if active_window is None:
-            return None
-        return getattr(active_window, "activeView", lambda: None)()
+    def window_of(self, view):
+        return view.window()
 
 
 def _krita_instance():

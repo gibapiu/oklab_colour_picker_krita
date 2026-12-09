@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Protocol, Sequence
@@ -15,20 +14,14 @@ from oklab_colour_picker.domain.colour_presentation import (
     PresentedColour,
     default_colour_presenter,
 )
-from oklab_colour_picker.domain.gamut_fallback import FallbackStrategy
 from oklab_colour_picker.domain.colour_state import (
     ColourIntent,
-    normalize_oklab_for_krita as _normalize_oklab_for_krita,
+    normalize_oklab_for_krita,
 )
+from oklab_colour_picker.domain.gamut_fallback import FallbackStrategy
 
 
 class ChangeKind(Enum):
-    """Why the controller's colour state changed.
-
-    ``kind`` is invormational for views that need it, not a source of truth to bypass a view.
-    Echo absorption stays local in each view's state machine.
-    """
-
     PREVIEW = "preview"
     COMMIT = "commit"
     ROLLBACK = "rollback"
@@ -38,41 +31,34 @@ class ChangeKind(Enum):
 
 @dataclass(frozen=True)
 class ColourSnapshot:
-    """Published colour read model."""
-
     colour: PresentedColour
     kind: ChangeKind
-
-    @property
-    def intent(self) -> ColourIntent:
-        return self.colour.intent
+    previous: ColourIntent | None = None
 
 
 ColourListener = Callable[[ColourSnapshot], None]
 FallbackStrategyProvider = Callable[[ColourIntent], FallbackStrategy]
 LOGGER = logging.getLogger(__name__)
-LOCAL_INTERACTION_SYNC_GRACE_SECONDS = 0.75
 
 
 class ForegroundAdapter(Protocol):
-    def set_foreground(self, oklab: Sequence[float]) -> np.ndarray | None:
-        ...
+    def active_view(self) -> object | None: ...
 
-    def get_foreground(self) -> np.ndarray | None:
-        ...
+    def window_of(self, view: object) -> object: ...
+
+    def read_foreground(self, view: object) -> np.ndarray | None: ...
+
+    def write_foreground(self, view: object, oklab: Sequence[float]) -> np.ndarray | None: ...
 
 
 class CommitScheduler(Protocol):
-    def call_soon(self, callback: Callable[[], None]) -> None:
-        ...
+    def call_soon(self, callback: Callable[[], None]) -> None: ...
 
 
 class ForegroundTimer(Protocol):
-    def start(self, callback: Callable[[], None]) -> None:
-        ...
+    def start(self, callback: Callable[[], None]) -> None: ...
 
-    def stop(self) -> None:
-        ...
+    def stop(self) -> None: ...
 
 
 class ImmediateScheduler:
@@ -82,9 +68,20 @@ class ImmediateScheduler:
         callback()
 
 
-class ColourPickerController:
-    """Own colour state and all foreground reads/writes through an adapter."""
+@dataclass(eq=False)
+class _WindowForeground:
+    window: object
+    view: object
+    confirmed: ColourIntent
+    previous: ColourIntent | None = None
 
+
+@dataclass(eq=False)
+class _PendingCommit:
+    intent: ColourIntent
+
+
+class ColourPickerController:
     def __init__(
         self,
         adapter: ForegroundAdapter,
@@ -92,7 +89,6 @@ class ColourPickerController:
         scheduler: CommitScheduler | None = None,
         foreground_timer: ForegroundTimer | None = None,
         presenter: ColourPresenter | None = None,
-        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._adapter = adapter
         self._scheduler = scheduler if scheduler is not None else ImmediateScheduler()
@@ -100,230 +96,180 @@ class ColourPickerController:
         self._presenter = presenter or default_colour_presenter()
         self._fallback_strategy_provider: FallbackStrategyProvider | None = None
         self._colour_listeners: list[ColourListener] = []
-        self._selected_intent: ColourIntent | None = None
-        self._pending_commit: ColourIntent | None = None
-        self._selection_before_pending_commit: ColourIntent | None = None
-        self._commit_scheduled = False
-        self._commit_token = 0
-        self._last_committed_token: int | None = None
-        self._last_committed_colour: np.ndarray | None = None
-        self._clock = clock
-        self._local_interaction_deadline: float | None = None
+        self._windows: list[_WindowForeground] = []
+        self._active: _WindowForeground | None = None
+        self._draft: ColourIntent | None = None
+        self._pending: _PendingCommit | None = None
 
+        self.sync_external_foreground()
         if self._foreground_timer is not None:
             self._foreground_timer.start(self.sync_external_foreground)
 
+    def close(self, *_args: object) -> None:
+        if self._foreground_timer is not None:
+            self._foreground_timer.stop()
+        self._clear_edit()
+
     @property
     def selected_colour(self) -> np.ndarray | None:
-        return None if self._selected_intent is None else self._selected_intent.paint_oklab
+        intent = self.selected_intent
+        return None if intent is None else intent.paint_oklab
 
     @property
     def selected_intent(self) -> ColourIntent | None:
-        return self._selected_intent
+        return self._displayed_intent(self._active) if self._active else None
 
     def add_colour_listener(self, listener: ColourListener) -> None:
+        if self._active is None:
+            self.sync_external_foreground()
         self._colour_listeners.append(listener)
-        if self._selected_intent is None:
-            self._acquire_foreground()
-        if self._selected_intent is None:
-            return
-        try:
-            listener(self._snapshot(self._selected_intent, ChangeKind.INITIAL))
-        except Exception:
-            LOGGER.exception("colour listener failed")
+        if self._active:
+            self._notify(listener, self._snapshot(self._active, ChangeKind.INITIAL))
 
     def remove_colour_listener(self, listener: ColourListener) -> None:
-        try:
+        if listener in self._colour_listeners:
             self._colour_listeners.remove(listener)
-        except ValueError:
-            pass
 
     def set_fallback_strategy_provider(
         self, provider: FallbackStrategyProvider | None
     ) -> None:
-        """Set the policy that resolves each colour's out-of-gamut fallback.
-
-        The provider is queried per presented colour.
-        """
-
         self._fallback_strategy_provider = provider
 
     def reproject(self) -> None:
-        """Re-present the current colour unchanged - use when fallback policy changed but the colour did not."""
+        if self._active:
+            self._broadcast(self._active, ChangeKind.PREVIEW)
 
-        if self._selected_intent is not None:
-            self._broadcast(self._selected_intent, ChangeKind.PREVIEW)
+    def set_preview_colour(self, value: ColourIntent | Sequence[float]) -> None:
+        if scope := self._active:
+            self._draft = ColourIntent.from_value(value, achromatic_hue=self._displayed_intent(scope).hue)
+            self._broadcast(scope, ChangeKind.PREVIEW)
 
-    def _broadcast(self, intent: ColourIntent, kind: ChangeKind) -> None:
-        """Notify every listener uniformly (no skip-the-originator logic).
+    def cancel_edit(self) -> None:
+        if scope := self._active:
+            self._draft = None
+            self._broadcast(scope, ChangeKind.ROLLBACK)
 
-        Each view's state machine decides whether to honour or absorb the inbound colour.
-        """
+    def request_foreground_commit(self, value: ColourIntent | Sequence[float]) -> None:
+        if scope := self._active:
+            intent = ColourIntent.from_value(value, achromatic_hue=self._displayed_intent(scope).hue)
+            self._queue_commit(intent)
 
-        snapshot = self._snapshot(intent, kind)
-        for listener in list(self._colour_listeners):
-            try:
-                listener(snapshot)
-            except Exception:
-                LOGGER.exception("colour listener failed")
+    def request_revert(self) -> None:
+        if self._active and self._active.previous:
+            self._queue_commit(self._active.previous)
 
-    def _snapshot(self, intent: ColourIntent, kind: ChangeKind) -> ColourSnapshot:
-        return ColourSnapshot(self._present(intent), kind)
+    def sync_external_foreground(self) -> None:
+        view = self._adapter.active_view()
+        if view is None:
+            self._active = None
+            self._clear_edit()
+            return
+
+        foreground = self._adapter.read_foreground(view)
+        if foreground is None:
+            if self._active and self._active.view != view:
+                self._active = None
+                self._clear_edit()
+            elif self._pending:
+                self._pending = None
+                self.cancel_edit()
+            return
+
+        if self._active and self._active.view == view:
+            self._confirm(foreground, ChangeKind.EXTERNAL)
+            return
+
+        self._clear_edit()
+        window = self._adapter.window_of(view)
+        for known in self._windows:
+            if known.window == window:
+                known.view = view
+                self._active = known
+                self._confirm(foreground, ChangeKind.INITIAL)
+                return
+
+        hue = self._active.confirmed.hue if self._active else 0.0
+        paint = normalize_oklab_for_krita(foreground)
+        self._active = _WindowForeground(window, view, ColourIntent.from_oklab(paint, achromatic_hue=hue))
+        self._windows.append(self._active)
+        self._broadcast(self._active, ChangeKind.INITIAL)
+
+    def _queue_commit(self, intent: ColourIntent) -> None:
+        if self._pending:
+            self._pending.intent = intent
+        else:
+            pending = _PendingCommit(intent)
+            self._pending = pending
+            self._scheduler.call_soon(lambda: self._flush_commit(pending))
+
+    def _flush_commit(self, pending: _PendingCommit) -> None:
+        if not self._survives_foreground_sync(pending):
+            return
+        self._pending = None
+        active = self._active
+        presented = self._present(pending.intent)
+        intent = pending.intent if presented.in_gamut else presented.fallback.resolved
+        readback = active.confirmed.paint_oklab
+        if not intent.quantized_paint_equal(active.confirmed):
+            readback = self._adapter.write_foreground(active.view, intent.paint_oklab)
+        if readback is None:
+            self.cancel_edit()
+        else:
+            self._confirm(readback, ChangeKind.COMMIT, requested=intent)
+
+    def _survives_foreground_sync(self, pending: _PendingCommit) -> bool:
+        if pending is not self._pending:
+            return False
+        self.sync_external_foreground()
+        return pending is self._pending
+
+    def _confirm(
+        self,
+        foreground: Sequence[float],
+        kind: ChangeKind,
+        *,
+        requested: ColourIntent | None = None,
+    ) -> None:
+        active = self._active
+        paint = normalize_oklab_for_krita(foreground)
+        changed = not np.array_equal(paint, active.confirmed.quantized_paint_oklab)
+        if not changed and kind is ChangeKind.EXTERNAL:
+            return
+
+        confirmed = active.confirmed
+        if changed:
+            active.previous = confirmed
+        if requested and np.array_equal(paint, requested.quantized_paint_oklab):
+            active.confirmed = requested.with_krita_paint_oklab(paint)
+        elif changed:
+            active.confirmed = ColourIntent.from_oklab(paint, achromatic_hue=confirmed.hue)
+        self._clear_edit()
+        self._broadcast(active, kind)
+
+    def _clear_edit(self) -> None:
+        self._draft = None
+        self._pending = None
+
+    def _displayed_intent(self, scope: _WindowForeground) -> ColourIntent:
+        return self._draft or scope.confirmed
+
+    def _snapshot(self, scope: _WindowForeground, kind: ChangeKind) -> ColourSnapshot:
+        return ColourSnapshot(self._present(self._displayed_intent(scope)), kind, scope.previous)
+
+    def _broadcast(self, scope: _WindowForeground, kind: ChangeKind) -> None:
+        if self._colour_listeners:
+            snapshot = self._snapshot(scope, kind)
+            for listener in tuple(self._colour_listeners):
+                self._notify(listener, snapshot)
+
+    def _notify(self, listener: ColourListener, snapshot: ColourSnapshot) -> None:
+        try:
+            listener(snapshot)
+        except Exception:
+            LOGGER.exception("colour listener failed")
 
     def _present(self, intent: ColourIntent) -> PresentedColour:
         if self._fallback_strategy_provider is None:
             return self._presenter.present(intent)
         strategy = self._fallback_strategy_provider(intent)
         return self._presenter.with_fallback_strategy(strategy).present(intent)
-
-    def set_preview_colour(self, oklab: ColourIntent | Sequence[float] | None) -> None:
-        """Set transient UI preview state without replacing any pending commit.
-
-        Broadcasts ``PREVIEW`` so *other* views can track a mid-drag preview.
-        The emitting view self-absorbs the echo via its own state machine.
-        """
-
-        self._selected_intent = None if oklab is None else self._intent_from_value(oklab)
-        if oklab is None:
-            return
-        self._extend_local_interaction_guard()
-        self._broadcast(self._selected_intent, ChangeKind.PREVIEW)
-
-    def request_foreground_commit(self, oklab: ColourIntent | Sequence[float] | None) -> None:
-        if oklab is None:
-            return
-
-        intent = self._intent_from_value(oklab)
-        if self._pending_commit is None:
-            self._selection_before_pending_commit = self._selected_intent
-        self._selected_intent = intent
-        self._pending_commit = intent
-        self._extend_local_interaction_guard()
-        if self._commit_scheduled:
-            return
-
-        self._commit_scheduled = True
-        self._scheduler.call_soon(self._flush_pending_commit)
-
-    def sync_external_foreground(self, *, force: bool = False) -> bool:
-        seeding = self._selected_intent is None
-        intent = self._acquire_foreground(force=force)
-        if intent is None:
-            return False
-        self._broadcast(intent, ChangeKind.INITIAL if seeding else ChangeKind.EXTERNAL)
-        return True
-
-    def _acquire_foreground(self, *, force: bool = False) -> ColourIntent | None:
-        """Read the adapter foreground into state without broadcasting.
-
-        Single idempotent acquisition primitive shared by the poll timer,
-        canvasChanged, and the synchronous subscribe-time pull.
-        """
-
-        if self._local_interaction_blocks_external_sync(force=force):
-            return None
-
-        foreground = self._adapter.get_foreground()
-        if foreground is None:
-            return None
-
-        intent = self._intent_from_value(foreground)
-        normalized = normalize_oklab_for_krita(intent.paint_oklab)
-        if self._is_self_feedback(normalized):
-            return None
-        selected_normalized = (
-            None if self._selected_intent is None else self._selected_intent.quantized_paint_oklab
-        )
-        if selected_normalized is not None and _quantized_equal(selected_normalized, normalized):
-            return None
-
-        self._selected_intent = intent
-        if self._pending_commit is not None:
-            self._selection_before_pending_commit = intent
-        self._last_committed_token = None
-        self._last_committed_colour = None
-        return intent
-
-    def _flush_pending_commit(self) -> None:
-        self._commit_scheduled = False
-        intent = self._pending_commit
-        self._pending_commit = None
-        selection_before_commit = self._selection_before_pending_commit
-        self._selection_before_pending_commit = None
-        self._local_interaction_deadline = None
-        if intent is None:
-            return
-
-        paint_intent = self._resolve_for_paint(intent)
-        normalized = paint_intent.quantized_paint_oklab
-        if self._last_committed_colour is not None and _quantized_equal(normalized, self._last_committed_colour):
-            self._selected_intent = paint_intent
-            self._broadcast(
-                paint_intent.with_krita_paint_oklab(self._last_committed_colour),
-                ChangeKind.COMMIT,
-            )
-            return
-
-        committed = self._adapter.set_foreground(paint_intent.paint_oklab)
-        if committed is None:
-            restored = selection_before_commit
-            self._selected_intent = restored
-            if restored is None:
-                return
-            self._broadcast(restored, ChangeKind.ROLLBACK)
-            return
-
-        self._commit_token += 1
-        self._last_committed_token = self._commit_token
-        self._last_committed_colour = normalize_oklab_for_krita(committed)
-        self._selected_intent = paint_intent
-        self._broadcast(
-            paint_intent.with_krita_paint_oklab(self._last_committed_colour),
-            ChangeKind.COMMIT,
-        )
-
-    def _resolve_for_paint(self, intent: ColourIntent) -> ColourIntent:
-        """Return the colour to paint for ``intent``: itself when in gamut, else its fallback."""
-
-        presented = self._present(intent)
-        if presented.in_gamut:
-            return intent
-        return presented.fallback.resolved
-
-    def _is_self_feedback(self, normalized_colour: np.ndarray) -> bool:
-        return (
-            self._last_committed_token == self._commit_token
-            and self._last_committed_colour is not None
-            and _quantized_equal(normalized_colour, self._last_committed_colour)
-        )
-
-    def _extend_local_interaction_guard(self) -> None:
-        self._local_interaction_deadline = self._clock() + LOCAL_INTERACTION_SYNC_GRACE_SECONDS
-
-    def _intent_from_value(self, value: ColourIntent | Sequence[float]) -> ColourIntent:
-        fallback_hue = 0.0 if self._selected_intent is None else self._selected_intent.hue
-        return ColourIntent.from_value(value, achromatic_hue=fallback_hue)
-
-    def _local_interaction_blocks_external_sync(self, *, force: bool = False) -> bool:
-        if self._pending_commit is not None or self._commit_scheduled:
-            return True
-        if force:
-            return False
-        if self._local_interaction_deadline is None:
-            return False
-        if self._clock() < self._local_interaction_deadline:
-            return True
-        self._local_interaction_deadline = None
-        return False
-
-
-def normalize_oklab_for_krita(oklab: Sequence[float]) -> np.ndarray:
-    """Normalize OKLab through Krita's 8-bit sRGB foreground precision."""
-
-    return _normalize_oklab_for_krita(oklab)
-
-
-def _quantized_equal(left: np.ndarray, right: np.ndarray) -> bool:
-    """Compare colours already returned by ``normalize_oklab_for_krita``."""
-
-    return bool(np.array_equal(left, right))

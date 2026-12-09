@@ -256,9 +256,7 @@ def test_click_without_drag_on_out_of_gamut_does_not_snap(qtbot):
     widget.show()
 
     commits = []
-    previews = []
     widget.committed.connect(lambda c, _cs=commits: _cs.append(_paint_of(c)))
-    widget.previewed.connect(lambda c, _ps=previews: _ps.append(_paint_of(c)))
 
     out_of_gamut = QtCore.QPoint(99, 50)  # inside the disk, past the leaf
     send_mouse(widget, "press", out_of_gamut)
@@ -267,9 +265,7 @@ def test_click_without_drag_on_out_of_gamut_does_not_snap(qtbot):
     # No commit happened because there was no valid pick along the (zero
     # length) interaction.
     assert commits == []
-    # The base widget signalled cancellation with a previewed(None) on
-    # release, mirroring the strict pre-snap behaviour.
-    assert previews and previews[-1] is None
+    assert widget.indicator_position() is None
 
 
 def test_drag_resumes_snapping_after_cursor_re_enters(qtbot):

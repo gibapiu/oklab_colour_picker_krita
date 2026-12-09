@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import Callable
 
 import numpy as np
 from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidgets, event_xy
@@ -14,10 +14,10 @@ from oklab_colour_picker.domain.colour_presentation import (
     require_presented_colour,
 )
 from oklab_colour_picker.domain.colour_state import ColourIntent
-from oklab_colour_picker.app.controller import normalize_oklab_for_krita
+from oklab_colour_picker.app.controller import ChangeKind
 from oklab_colour_picker.models.base import positions_close
 from oklab_colour_picker.domain.selector_interaction import Indicator, Pick, PickResult, Ring
-from oklab_colour_picker.models import SelectorModel, SelectorSelection
+from oklab_colour_picker.models import SelectorModel
 from oklab_colour_picker.render import renderers
 
 
@@ -25,23 +25,6 @@ from oklab_colour_picker.render import renderers
 class _SelectedColour:
     intent: ColourIntent
     presentation: PresentedColour | None = None
-
-    @classmethod
-    def from_intent(cls, colour: ColourIntent | np.ndarray | Sequence[float]) -> "_SelectedColour":
-        if isinstance(colour, ColourIntent):
-            return cls(colour)
-        return cls(ColourIntent.from_value(colour))
-
-    @classmethod
-    def from_presented(cls, colour: PresentedColour) -> "_SelectedColour":
-        return cls(colour.intent, colour)
-
-    @classmethod
-    def from_selector_selection(
-        cls,
-        selection: SelectorSelection,
-    ) -> "_SelectedColour":
-        return cls.from_intent(ColourIntent.from_lch(*selection.lch))
 
     @property
     def paint_oklab(self) -> np.ndarray:
@@ -57,6 +40,7 @@ class SelectorWidget(QtWidgets.QWidget):
 
     previewed = QtCore.pyqtSignal(object)
     committed = QtCore.pyqtSignal(object)
+    edit_cancelled = QtCore.pyqtSignal()
 
     def __init__(
         self,
@@ -67,6 +51,7 @@ class SelectorWidget(QtWidgets.QWidget):
         self._model = model
         self._selection: _SelectedColour | None = None
         self._interaction = selector_interaction.SelectorInteraction()
+        self._emit_after_dispatch: Callable[[], None] | None = None
         self._image_cache_key: tuple[SelectorModel, int, int] | None = None
         self._image_cache_buffer: np.ndarray | None = None
         self._image_cache: QtGui.QImage | None = None
@@ -83,6 +68,10 @@ class SelectorWidget(QtWidgets.QWidget):
         """Run one command through the machine and repaint."""
 
         result = self._interaction.dispatch(self, command)
+        emit = self._emit_after_dispatch
+        self._emit_after_dispatch = None
+        if emit is not None:
+            emit()
         self.update()
         return result
 
@@ -105,17 +94,21 @@ class SelectorWidget(QtWidgets.QWidget):
 
     def show_colour(
         self,
-        colour: PresentedColour | None,
-        kind: object | None = None,
+        colour: PresentedColour,
+        kind: ChangeKind | None = None,
         *,
         model_factory: Callable[[], SelectorModel] | None = None,
     ) -> None:
         require_presented_colour(colour)
+        if kind in (ChangeKind.INITIAL, ChangeKind.EXTERNAL, ChangeKind.ROLLBACK) or (
+            kind is ChangeKind.COMMIT and self._interaction.editing
+        ):
+            self._interaction.reset()
         result = self._interaction.dispatch(
             self,
             selector_interaction.Broadcast(colour),
         )
-        if result.absorbed_echo and colour is not None:
+        if result.absorbed_echo or (kind is ChangeKind.PREVIEW and self._interaction.editing):
             self.set_colour(colour)
         if model_factory is not None and result.rendered_broadcast:
             self._apply_model(model_factory())
@@ -123,7 +116,6 @@ class SelectorWidget(QtWidgets.QWidget):
             model = model_factory()
             if self._model != model:
                 self.set_model(model)
-                self.set_colour(colour)
         self.update()
 
     set_selected_colour = show_colour
@@ -139,52 +131,42 @@ class SelectorWidget(QtWidgets.QWidget):
     def colour(self) -> ColourIntent | None:
         return None if self._selection is None else self._selection.intent
 
-    def set_colour(
-        self,
-        colour: PresentedColour | ColourIntent | np.ndarray | Sequence[float] | None,
-    ) -> None:
-        if colour is None:
-            self._selection = None
-            return
+    def set_colour(self, colour: PresentedColour | ColourIntent) -> None:
         if isinstance(colour, PresentedColour):
-            self._selection = _SelectedColour.from_presented(colour)
-            return
-        self._selection = _SelectedColour.from_intent(colour)
+            self._selection = _SelectedColour(colour.intent, colour)
+        else:
+            self._selection = _SelectedColour(colour)
 
-    def preview(self, colour: ColourIntent | np.ndarray | None) -> None:
-        self.previewed.emit(_emit_payload(colour))
+    def preview(self, colour: ColourIntent) -> None:
+        self._emit_after_dispatch = lambda: self.previewed.emit(colour)
 
-    def commit(self, colour: ColourIntent | np.ndarray) -> None:
-        self.committed.emit(_emit_payload(colour))
+    def commit(self, colour: ColourIntent) -> None:
+        self._emit_after_dispatch = lambda: self.committed.emit(colour)
+
+    def cancel(self) -> None:
+        self._emit_after_dispatch = self.edit_cancelled.emit
 
     def pick(self, point: tuple[float, float]) -> Pick:
         selection = self._model.selection_at_position(point, _widget_size(self))
         if selection is not None:
-            return PickResult.exact(_SelectedColour.from_selector_selection(selection).intent)
+            return PickResult.exact(ColourIntent.from_lch(*selection.lch))
         snapped = self._model.snapped_selector_selection_at_position(point, _widget_size(self))
         if snapped is not None:
             return PickResult.snapped(
-                _SelectedColour.from_selector_selection(snapped).intent,
+                ColourIntent.from_lch(*snapped.lch),
                 snapped.position,
             )
         return PickResult.invalid()
 
     def intent_at(self, point: tuple[float, float]) -> ColourIntent | None:
-        selection = self._model.selection_at_position((point[0], point[1]), _widget_size(self))
+        selection = self._model.selection_at_position(point, _widget_size(self))
         if selection is None:
             return None
-        return _SelectedColour.from_selector_selection(selection).intent
+        return ColourIntent.from_lch(*selection.lch)
 
     @staticmethod
-    def quantized_equal(
-        a: ColourIntent | np.ndarray | None,
-        b: ColourIntent | np.ndarray | None,
-    ) -> bool:
-        if a is None or b is None:
-            return False
-        return bool(
-            np.array_equal(normalize_oklab_for_krita(_paint(a)), normalize_oklab_for_krita(_paint(b)))
-        )
+    def quantized_equal(a: PresentedColour, b: ColourIntent) -> bool:
+        return a.intent.quantized_paint_equal(b)
 
     def model_indicator(self) -> Indicator:
         if self._selection is None:
@@ -253,6 +235,9 @@ class SelectorWidget(QtWidgets.QWidget):
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event: QtGui.QKeyEvent) -> None:
+        if event.isAutoRepeat() and not self._interaction.editing:
+            event.ignore()
+            return
         fallback = ((self.width() - 1.0) / 2.0, (self.height() - 1.0) / 2.0)
         position = self._interaction.navigation_origin(self, fallback)
         if position is None:
@@ -413,20 +398,6 @@ def _ring_pen(colour: QtCore.Qt.GlobalColor, width: float, *, solid: bool) -> Qt
         pen.setStyle(QtCore.Qt.PenStyle.DashLine)
         pen.setDashPattern([2.0, 2.0])
     return pen
-
-
-def _paint(colour: PresentedColour | ColourIntent | np.ndarray | Sequence[float]) -> np.ndarray:
-    if isinstance(colour, (PresentedColour, ColourIntent)):
-        return colour.paint_oklab
-    return np.asarray(colour, dtype=float)
-
-
-def _emit_payload(colour: ColourIntent | np.ndarray | Sequence[float] | None) -> object:
-    if colour is None:
-        return None
-    if isinstance(colour, ColourIntent):
-        return colour
-    return np.asarray(colour, dtype=float).copy()
 
 
 def _keyboard_step(size: QtCore.QSize, modifiers: QtCore.Qt.KeyboardModifiers) -> int:

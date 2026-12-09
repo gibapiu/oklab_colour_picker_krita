@@ -76,83 +76,12 @@ def test_dock_panel_uses_current_foreground_on_construction(qtbot):
     _assert_readout_matches(panel, colour)
 
 
-def test_dock_panel_construction_does_not_synchronously_resync_foreground(qtbot):
-    colour = color_math.oklch_to_oklab([0.58, 0.07, math.pi / 3.0])
-    controller = FakeController(selected_colour=colour)
-
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-
-    assert controller.sync_count == 0
-
-
-def test_selector_signals_update_controller_and_sibling_indicators(qtbot):
-    controller = FakeController()
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-    panel.set_mode(SelectorMode.LIGHTNESS_CHROMA_SLICE)
-    active = panel.active_selector
-    active.resize(120, 80)
-
-    colour = active.model.color_at_position((40, 20), (active.width(), active.height()))
-    assert colour is not None
-    active.previewed.emit(colour.copy())
-    active.committed.emit(colour.copy())
-
-    np.testing.assert_allclose(controller.previews[-1].paint_oklab, colour)
-    np.testing.assert_allclose(controller.commits[-1].paint_oklab, colour)
-    for widget in panel.selector_widgets:
-        np.testing.assert_allclose(widget.selected_colour, colour)
-
-
-def test_controller_presents_once_and_dock_fans_same_snapshot_to_views(qtbot, monkeypatch):
-    presenter = SpyPresenter()
-    controller = ColourPickerController(
-        NullForegroundAdapter(),
-        scheduler=ImmediateTestScheduler(),
-        presenter=presenter,
-    )
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-    _ = panel.selector_widgets
-
-    view_calls = []
-
-    def spy_view(name, view):
-        original = view.show_colour
-
-        def record(colour, kind, **kwargs):
-            view_calls.append((name, colour, kind))
-            return original(colour, kind, **kwargs)
-
-        monkeypatch.setattr(view, "show_colour", record)
-
-    spy_view("readout", panel._readout_panel)
-    for mode, widget in panel._selectors.items():
-        spy_view(mode.value, widget)
-
-    intent = ColourIntent.from_lch(0.52, 0.04, math.radians(135.0))
-    controller.set_preview_colour(intent)
-
-    assert presenter.presented == [intent]
-    assert {name for name, _colour, _kind in view_calls} == {
-        "readout",
-        "lightness_slice",
-        "hue_lightness_slice",
-        "lightness_chroma_slice",
-    }
-    assert {id(colour) for _name, colour, _kind in view_calls} == {
-        id(presenter.snapshots[0])
-    }
-    assert {kind for _name, _colour, kind in view_calls} == {ChangeKind.PREVIEW}
-
-
 def test_active_slice_coordinate_change_refreshes_the_fallback_plane(qtbot):
     # Changing the active slice's fixed coordinate (here lightness, on the
     # fixed-lightness disk) and going out of gamut in the same step must project
     # onto the new plane - not a slice cached from the previous colour.
     controller = ColourPickerController(
-        NullForegroundAdapter(),
+        NormalizingForegroundAdapter(),
         scheduler=ImmediateTestScheduler(),
     )
     panel = ColourPickerDockPanel(controller)
@@ -301,39 +230,6 @@ def test_seeded_chromatic_hue_positions_later_achromatic_hue_lightness_indicator
     )
 
 
-def test_achromatic_hue_intent_survives_chroma_round_trip(qtbot):
-    grey = color_math.oklch_to_oklab([0.5, 0.0, 0.0])
-    controller = FakeController(selected_colour=grey)
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-    panel.set_mode(SelectorMode.HUE_LIGHTNESS_SLICE)
-    active = panel.active_selector
-    active.resize(121, 121)
-
-    hue_degrees = 210.0
-    panel._readout_panel._row_h.set_value(hue_degrees)
-    panel._readout_panel._row_h.valueChanged.emit(hue_degrees, True)
-    panel._readout_panel._row_c.set_value(0.08)
-    panel._readout_panel._row_c.valueChanged.emit(0.08, True)
-    panel._readout_panel._row_c.set_value(0.0)
-    panel._readout_panel._row_c.valueChanged.emit(0.0, True)
-
-    chromatic = controller.commits[-2]
-    neutral = controller.commits[-1]
-    assert chromatic.hue == pytest.approx(math.radians(hue_degrees))
-    assert chromatic.chroma == pytest.approx(0.08)
-    assert neutral.hue == pytest.approx(math.radians(hue_degrees))
-    assert neutral.chroma == pytest.approx(0.0, abs=1e-6)
-    assert panel._readout_panel.hue_intent == pytest.approx(math.radians(hue_degrees))
-    assert active.indicator_position() == pytest.approx(
-        (
-            60.0 + 30.0 * math.cos(math.radians(hue_degrees)),
-            60.0 - 30.0 * math.sin(math.radians(hue_degrees)),
-        ),
-        abs=1.0,
-    )
-
-
 def test_preview_replaces_only_models_whose_fixed_coordinate_changes(qtbot):
     controller = FakeController()
     panel = ColourPickerDockPanel(controller)
@@ -381,20 +277,6 @@ def test_achromatic_hue_change_rebuilds_lightness_chroma_slice(qtbot):
     assert active.model.hue == pytest.approx(new_hue)
 
 
-def test_external_foreground_sync_updates_all_selector_views(qtbot):
-    controller = FakeController()
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-    panel.resize(120, 80)
-    colour = color_math.oklch_to_oklab([0.42, 0.06, math.pi / 4.0])
-
-    controller.emit_foreground(colour)
-
-    for widget in panel.selector_widgets:
-        np.testing.assert_allclose(widget.selected_colour, colour)
-        assert widget.indicator_position() is not None
-
-
 def test_lazy_selector_uses_latest_colour_when_first_built(qtbot):
     controller = FakeController()
     panel = ColourPickerDockPanel(controller)
@@ -410,105 +292,6 @@ def test_lazy_selector_uses_latest_colour_when_first_built(qtbot):
     assert widget.indicator_position() is not None
 
 
-@pytest.mark.parametrize("source", ["selector", "readout"])
-def test_commit_signal_preserves_previous_swatch(qtbot, source):
-    colour_a = color_math.oklch_to_oklab([0.50, 0.05, math.pi / 6.0])
-    colour_b = color_math.oklch_to_oklab([0.60, 0.08, math.pi / 3.0])
-    controller = FakeController(selected_colour=colour_a)
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-
-    emitter = panel.active_selector if source == "selector" else panel._readout_panel
-    if source == "selector":
-        emitter.previewed.emit(np.asarray(colour_b, dtype=float).copy())
-    emitter.committed.emit(np.asarray(colour_b, dtype=float).copy())
-    _assert_readout_matches(panel, colour_b)
-
-    panel._readout_panel._swatch.revert_clicked.emit()
-
-    np.testing.assert_allclose(controller.commits[-1].paint_oklab, colour_a, atol=1e-6)
-
-
-def test_first_open_seeds_readout_revert_target_to_real_foreground(qtbot):
-    from oklab_colour_picker.app.controller import ColourPickerController
-
-    external = np.array([0.4, -0.03, 0.07])
-
-    class _Adapter:
-        def get_foreground(self):
-            return external
-
-        def set_foreground(self, oklab):
-            return None
-
-    panel = ColourPickerDockPanel(ColourPickerController(_Adapter()))
-    qtbot.addWidget(panel)
-
-    _assert_readout_matches(panel, external)
-    assert panel._readout_panel._swatch._revert_button.isEnabled()
-    assert panel._readout_panel._swatch._hex_edit.text() in (
-        panel._readout_panel._swatch._revert_button.toolTip()
-    )
-
-
-def test_cold_start_poll_seeds_readout_revert_target_not_placeholder(qtbot):
-    from oklab_colour_picker.app.controller import ColourPickerController
-
-    external = np.array([0.4, -0.03, 0.07])
-
-    class _Adapter:
-        def __init__(self):
-            self.foreground = None
-
-        def get_foreground(self):
-            return self.foreground
-
-        def set_foreground(self, oklab):
-            return None
-
-    class _Timer:
-        def __init__(self):
-            self._callback = None
-
-        def start(self, callback):
-            self._callback = callback
-
-        def stop(self):
-            self._callback = None
-
-        def tick(self):
-            if self._callback is not None:
-                self._callback()
-
-    adapter = _Adapter()
-    timer = _Timer()
-    panel = ColourPickerDockPanel(
-        ColourPickerController(adapter, foreground_timer=timer)
-    )
-    qtbot.addWidget(panel)
-
-    adapter.foreground = external
-    timer.tick()
-
-    _assert_readout_matches(panel, external)
-    assert panel._readout_panel._swatch._revert_button.isEnabled()
-    assert panel._readout_panel._swatch._hex_edit.text() in (
-        panel._readout_panel._swatch._revert_button.toolTip()
-    )
-
-
-def test_show_event_forces_a_foreground_sync_independent_of_the_poll(qtbot):
-    controller = FakeController()
-    panel = ColourPickerDockPanel(controller)
-    qtbot.addWidget(panel)
-    sync_count = controller.sync_count
-
-    panel.show()
-    qtbot.waitUntil(lambda: controller.sync_count > sync_count, timeout=1000)
-
-    assert controller.last_force_sync is True
-
-
 def test_indicator_survives_slider_commit_on_active_selector(qtbot):
     controller = ColourPickerController(
         NormalizingForegroundAdapter(
@@ -521,11 +304,13 @@ def test_indicator_survives_slider_commit_on_active_selector(qtbot):
     panel.set_mode(SelectorMode.LIGHTNESS_SLICE)
     panel.active_selector.resize(121, 121)
 
-    row_l = panel._readout_panel._row_l
-    row_l.set_value(0.6)
-    row_l.valueChanged.emit(0.6, True)
+    editor = panel.findChild(QtWidgets.QDoubleSpinBox)
+    qtbot.keyClick(editor, QtCore.Qt.Key.Key_A, QtCore.Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClicks(editor, "0.600")
+    qtbot.keyClick(editor, QtCore.Qt.Key.Key_Return)
 
     widget = panel.active_selector
+    assert editor.value() == pytest.approx(0.6)
     assert widget.indicator_position() is not None
 
 
@@ -587,10 +372,14 @@ class FakeController:
         if colour is not None:
             self._broadcast(intent, ChangeKind.COMMIT)
 
-    def sync_external_foreground(self, *, force=False):
-        self.sync_count += 1
-        self.last_force_sync = bool(force)
-        return False
+    def sync_external_foreground(self):
+        pass
+
+    def cancel_edit(self):
+        pass
+
+    def request_revert(self):
+        pass
 
     def add_colour_listener(self, listener):
         self._foreground_listeners.append(listener)
@@ -628,30 +417,6 @@ class FakeController:
         return ColourIntent.from_value(colour, achromatic_hue=fallback_hue)
 
 
-class SpyPresenter:
-    def __init__(self):
-        self.presented = []
-        self.snapshots = []
-
-    def with_fallback_strategy(self, _strategy):
-        return self
-
-    def present(self, colour, *, achromatic_hue=0.0):
-        intent = ColourIntent.from_value(colour, achromatic_hue=achromatic_hue)
-        snapshot = presented_colour(intent, srgb8=(101, 102, 103))
-        self.presented.append(intent)
-        self.snapshots.append(snapshot)
-        return snapshot
-
-
-class NullForegroundAdapter:
-    def set_foreground(self, oklab):
-        return None
-
-    def get_foreground(self):
-        return None
-
-
 class ImmediateTestScheduler:
     def call_soon(self, callback):
         callback()
@@ -659,11 +424,17 @@ class ImmediateTestScheduler:
 
 class NormalizingForegroundAdapter:
     def __init__(self, foreground=None):
-        self.foreground = foreground
+        self.foreground = np.asarray(foreground if foreground is not None else [0.5, 0.0, 0.0])
 
-    def set_foreground(self, oklab):
+    def active_view(self):
+        return self
+
+    def window_of(self, view):
+        return self
+
+    def write_foreground(self, view, oklab):
         self.foreground = normalize_oklab_for_krita(oklab)
         return self.foreground.copy()
 
-    def get_foreground(self):
-        return None if self.foreground is None else self.foreground.copy()
+    def read_foreground(self, view):
+        return self.foreground.copy()

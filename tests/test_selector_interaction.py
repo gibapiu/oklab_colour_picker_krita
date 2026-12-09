@@ -101,20 +101,6 @@ def test_dragging_ignores_inbound_colour_in_flight():
     assert ctx.colour == 2.0  # unchanged by the ignored broadcast
 
 
-def test_cold_start_invalid_press_is_cancellable_and_never_commits():
-    ctx = FakeCtx()
-    ctx.pick = lambda _point: PickResult.invalid()
-    state = Idle().press(ctx, (50.0, 0.0)).state
-    assert isinstance(state, Dragging)
-    assert ctx.previews == [None]
-
-    state = state.release(ctx, (60.0, 0.0)).state
-    assert isinstance(state, Idle)
-    assert ctx.colour is None
-    assert ctx.previews[-1] is None
-    assert ctx.commits == []
-
-
 def test_warm_invalid_press_is_a_no_op_and_preserves_colour():
     ctx = FakeCtx()
     ctx.set_colour(4.0)

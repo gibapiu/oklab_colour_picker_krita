@@ -1,10 +1,25 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from oklab_colour_picker.domain.colour_presentation import PresentedColour
 from oklab_colour_picker.domain.colour_state import ColourIntent
 from oklab_colour_picker.domain.gamut_fallback import FallbackResult
+
+
+class FakeForegroundTimer:
+    def __init__(self) -> None:
+        self._callback: Callable[[], None] | None = None
+
+    def start(self, callback: Callable[[], None]) -> None:
+        self._callback = callback
+
+    def stop(self) -> None:
+        self._callback = None
+
+    def tick(self) -> None:
+        if self._callback is not None:
+            self._callback()
 
 
 def presented_colour(

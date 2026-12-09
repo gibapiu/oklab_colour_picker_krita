@@ -123,7 +123,7 @@ class Reframe:
 
 @dataclass(frozen=True, slots=True)
 class Broadcast:
-    colour: object | None
+    colour: object
 
     def dispatch(self, state: "State", ctx: "Ctx") -> "InteractionResult":
         return state.broadcast(ctx, self.colour)
@@ -169,11 +169,12 @@ class Ctx(Protocol):
 
     @property
     def colour(self) -> object | None: ...
-    def set_colour(self, colour: object | None) -> None: ...
-    def preview(self, colour: object | None) -> None: ...
+    def set_colour(self, colour: object) -> None: ...
+    def preview(self, colour: object) -> None: ...
     def commit(self, colour: object) -> None: ...
+    def cancel(self) -> None: ...
     def pick(self, point: Point) -> Pick: ...
-    def quantized_equal(self, a: object | None, b: object | None) -> bool: ...
+    def quantized_equal(self, a: object, b: object) -> bool: ...
     def model_indicator(self) -> Indicator: ...
     def model_position(self) -> Position | None: ...
 
@@ -207,8 +208,8 @@ class State(ABC):
         return self.indicator_position(ctx) or fallback
 
     # Events ----------------------------------------------------------
-    def broadcast(self, ctx: Ctx, colour: object | None) -> InteractionResult:
-        return InteractionResult(self, handled=True, rendered_broadcast=False)
+    def broadcast(self, ctx: Ctx, colour: object) -> InteractionResult:
+        return InteractionResult(self)
 
     def press(self, ctx: Ctx, point: Point) -> InteractionResult:
         return _begin_drag(ctx, point)
@@ -254,23 +255,16 @@ class Idle(State):
 
     kind: ClassVar[StateKind] = StateKind.IDLE
 
-    def broadcast(self, ctx: Ctx, colour: object | None) -> InteractionResult:
+    def broadcast(self, ctx: Ctx, colour: object) -> InteractionResult:
         ctx.set_colour(colour)
         return InteractionResult(self, rendered_broadcast=True)
 
 
 @dataclass(frozen=True, slots=True)
 class Dragging(_Anchored):
-    """Pointer held; emitting previews. Owns the cancel target and the last
-    in-gamut colour for the out-of-gamut release fallback."""
-
     _anchor: Position
-    _before: object | None
-    _last_valid: object | None
+    _has_pick: bool
     kind: ClassVar[StateKind] = StateKind.DRAGGING
-
-    def broadcast(self, ctx: Ctx, colour: object | None) -> InteractionResult:
-        return InteractionResult(self)
 
     def navigation_origin(self, ctx: Ctx, fallback: Position) -> Position | None:
         return None
@@ -283,18 +277,16 @@ class Dragging(_Anchored):
         selection = _drag_selection(
             picked,
             point,
-            has_last_valid=self._last_valid is not None,
+            has_last_valid=self._has_pick,
         )
         if selection is not None:
             ctx.set_colour(selection.colour)
             ctx.commit(selection.colour)
             return InteractionResult(Pinned(selection.colour, selection.position))
-        if self._last_valid is not None:
-            ctx.set_colour(self._last_valid)
-            ctx.commit(self._last_valid)
-            return InteractionResult(Pinned(self._last_valid, self._anchor))
-        ctx.set_colour(self._before)
-        ctx.preview(self._before)
+        if self._has_pick and ctx.colour is not None:
+            ctx.commit(ctx.colour)
+            return InteractionResult(Pinned(ctx.colour, self._anchor))
+        ctx.cancel()
         return InteractionResult(Idle())
 
     def _pick(self, ctx: Ctx, point: Point) -> InteractionResult:
@@ -302,19 +294,13 @@ class Dragging(_Anchored):
         selection = _drag_selection(
             picked,
             point,
-            has_last_valid=self._last_valid is not None,
+            has_last_valid=self._has_pick,
         )
         if selection is not None:
             ctx.set_colour(selection.colour)
             ctx.preview(selection.colour)
-            return InteractionResult(
-                Dragging(selection.position, self._before, selection.colour)
-            )
-        if self._last_valid is not None:
-            return InteractionResult(self)
-        ctx.set_colour(None)
-        ctx.preview(None)
-        return InteractionResult(Dragging(self._anchor, self._before, None))
+            return InteractionResult(Dragging(selection.position, True))
+        return InteractionResult(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -324,13 +310,11 @@ class Keyboard(_Anchored):
     _anchor: Position
     kind: ClassVar[StateKind] = StateKind.KEYBOARD
 
-    def broadcast(self, ctx: Ctx, colour: object | None) -> InteractionResult:
-        return InteractionResult(self)
-
-    def nav(self, ctx: Ctx, point: Point, colour: object) -> InteractionResult:
-        ctx.set_colour(colour)
-        ctx.preview(colour)
-        return InteractionResult(Keyboard(_position(point)))
+    def press(self, ctx: Ctx, point: Point) -> InteractionResult:
+        result = _begin_drag(ctx, point)
+        if not result.handled:
+            ctx.cancel()
+        return result
 
     def key_release(self, ctx: Ctx) -> InteractionResult:
         return self._flush(ctx)
@@ -351,12 +335,12 @@ class Pinned(_Anchored):
     """Post-commit: holds the committed colour at its pixel until something
     external supersedes it. The deliberate UX terminal state."""
 
-    _colour: object | None
+    _colour: object
     _anchor: Position
     kind: ClassVar[StateKind] = StateKind.PINNED
 
-    def broadcast(self, ctx: Ctx, colour: object | None) -> InteractionResult:
-        if colour is not None and ctx.quantized_equal(colour, self._colour):
+    def broadcast(self, ctx: Ctx, colour: object) -> InteractionResult:
+        if ctx.quantized_equal(colour, self._colour):
             return InteractionResult(self, absorbed_echo=True)
         return Idle().broadcast(ctx, colour)
 
@@ -365,18 +349,15 @@ class Pinned(_Anchored):
 
 
 def _begin_drag(ctx: Ctx, point: Point) -> InteractionResult:
-    before = ctx.colour
     picked = ctx.pick(point)
-    selection = _drag_selection(picked, point, has_last_valid=before is not None)
+    selection = _drag_selection(picked, point, has_last_valid=ctx.colour is not None)
     if selection is not None:
         ctx.set_colour(selection.colour)
         ctx.preview(selection.colour)
-        return InteractionResult(Dragging(selection.position, before, selection.colour))
-    if before is not None:
+        return InteractionResult(Dragging(selection.position, True))
+    if ctx.colour is not None:
         return InteractionResult(Idle(), handled=False)
-    ctx.set_colour(None)
-    ctx.preview(None)
-    return InteractionResult(Dragging(_position(point), before, None))
+    return InteractionResult(Dragging(_position(point), False))
 
 
 def _begin_keyboard(ctx: Ctx, point: Point, colour: object) -> InteractionResult:
@@ -392,6 +373,13 @@ class SelectorInteraction:
     @property
     def state_kind(self) -> StateKind:
         return self._state.kind
+
+    @property
+    def editing(self) -> bool:
+        return self._state.kind in (StateKind.DRAGGING, StateKind.KEYBOARD)
+
+    def reset(self) -> None:
+        self._state = Idle()
 
     def dispatch(self, ctx: Ctx, command: SelectorCommand) -> InteractionResult:
         result = command.dispatch(self._state, ctx)

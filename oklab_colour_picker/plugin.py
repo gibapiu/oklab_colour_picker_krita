@@ -74,11 +74,13 @@ def create_dock_widget_class(
             self._controller = _create_controller() if controller_factory is None else controller_factory()
             self._panel = ColourPickerDockPanel(self._controller, self)
             self.setWidget(self._panel)
+            if controller_factory is None:
+                self.destroyed.connect(self._controller.close)
 
         def canvasChanged(self, canvas) -> None:
             if self._controller is None:
                 return
-            self._controller.sync_external_foreground(force=True)
+            self._controller.sync_external_foreground()
 
     OKLabColourPickerDock.__name__ = "OKLabColourPickerDock"
     return OKLabColourPickerDock

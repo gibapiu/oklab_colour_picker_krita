@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidgets, event_pos
+from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidgets
 
 from oklab_colour_picker.domain import color_math
 from oklab_colour_picker.ui.readout.style import (
@@ -89,7 +89,6 @@ class UnifiedSwatch(QtWidgets.QWidget):
         self._hex_edit.editingFinished.connect(self._on_hex_finished)
         self._editing = False
         self._edit_start_hex = self._hex_text
-        self._suppress_finish = False
         self._ink_name: str | None = None
 
         self._revert_button = QtWidgets.QToolButton(self)
@@ -127,11 +126,7 @@ class UnifiedSwatch(QtWidgets.QWidget):
 
     def _sync_hex_editor(self) -> None:
         if not self._editing and self._hex_edit.text().lower() != self._hex_text:
-            self._suppress_finish = True
-            try:
-                self._hex_edit.setText(self._hex_text)
-            finally:
-                self._suppress_finish = False
+            self._hex_edit.setText(self._hex_text)
 
     def _apply_ink_styles(self) -> None:
         r, g, b = self._colour.red(), self._colour.green(), self._colour.blue()
@@ -183,12 +178,6 @@ class UnifiedSwatch(QtWidgets.QWidget):
             edit_height,
         )
 
-    def mousePressEvent(self, event: QtGui.QMouseEvent) -> None:  # type: ignore[override]
-        if event.button() == QtCore.Qt.MouseButton.LeftButton and self._hex_edit.geometry().contains(event_pos(event)):
-            self._enter_edit_mode()
-            return
-        super().mousePressEvent(event)
-
     def _enter_edit_mode(self) -> None:
         if self._editing:
             return
@@ -199,20 +188,15 @@ class UnifiedSwatch(QtWidgets.QWidget):
         self._hex_edit.selectAll()
         self.edit_started.emit()
 
-    def _leave_edit_mode(self) -> None:
+    def discard_edit(self) -> None:
         if not self._editing:
             return
         self._editing = False
         self._hex_edit.setReadOnly(True)
-        self._suppress_finish = True
-        try:
-            self._hex_edit.setText(self._hex_text)
-        finally:
-            self._suppress_finish = False
-        self.edit_cancelled.emit()
+        self._sync_hex_editor()
 
     def _on_hex_finished(self) -> None:
-        if self._suppress_finish or not self._editing:
+        if not self._editing:
             return
         text = self._hex_edit.text()
         self._editing = False
@@ -223,9 +207,19 @@ class UnifiedSwatch(QtWidgets.QWidget):
         self.hex_committed.emit(text)
 
     def eventFilter(self, obj, event):  # type: ignore[override]
-        if obj is self._hex_edit and event.type() == QtCore.QEvent.Type.KeyPress:
-            if event.key() == QtCore.Qt.Key.Key_Escape:
-                self._leave_edit_mode()
-                self.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
-                return True
+        if obj is not self._hex_edit:
+            return super().eventFilter(obj, event)
+        event_type = event.type()
+        if event_type == QtCore.QEvent.Type.MouseButtonPress and (
+            not self._editing and event.button() == QtCore.Qt.MouseButton.LeftButton
+        ):
+            self._enter_edit_mode()
+            return True
+        if event_type == QtCore.QEvent.Type.KeyPress and event.key() == QtCore.Qt.Key.Key_Escape:
+            self.discard_edit()
+            self.edit_cancelled.emit()
+            self.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+            return True
+        if event_type == QtCore.QEvent.Type.FocusOut:
+            self._on_hex_finished()
         return super().eventFilter(obj, event)

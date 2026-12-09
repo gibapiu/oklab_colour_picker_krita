@@ -64,8 +64,8 @@ class ColourPresenter:
         return PresentedColour(intent, self.fallback_strategy.resolve(intent))
 
 
-def require_presented_colour(colour: PresentedColour | None) -> None:
-    if colour is not None and not isinstance(colour, PresentedColour):
+def require_presented_colour(colour: PresentedColour) -> None:
+    if not isinstance(colour, PresentedColour):
         raise TypeError("displayed colours must be PresentedColour")
 
 

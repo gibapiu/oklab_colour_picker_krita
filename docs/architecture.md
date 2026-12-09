@@ -38,85 +38,35 @@ flowchart LR
 
 ### 2.2 One colour, one owner, one direction
 
-<table>
-<tr>
-<td width="55%" valign="top">
+The controller is the only owner of colour state. Views send previews, commits, cancels and Revert requests to it, and it sends the same snapshot to every view.
 
-The controller holds the colour. Views send the user's intent upward.
-The controller derives the presented read model once and broadcasts that
-snapshot back down. Nothing else writes colour or resolves presentation anywhere.
-
-Three rules make this work:
-
-- **Every view gets every broadcast.** No "skip the view that started it". Each view decides locally whether to draw the new colour or ignore it.
-- **The colour carries two things.** OKLab paint (what Krita writes) and OKLCh coordinates (what the UI was driving with). The controller keeps the coordinates intact through Krita's round-trip - that's how a hue survives `chroma=0`.
-- **Presentation has one owner.** `ColourIntent` is controller state. `PresentedColour` is a derived read model. The controller publishes both as a `ColourSnapshot`; the dock only fans that snapshot out to views.
-- **`kind` is a hint, not an order.** `PREVIEW`, `COMMIT`, `ROLLBACK`, `EXTERNAL`, `INITIAL` - these tell a view *why* the colour arrived. They never decide whether a view should draw.
-
-</td>
-<td width="45%" valign="top">
+- **Krita confirms colours.** A colour becomes confirmed only when Krita reports it: as the readback after a write, or as an observed change.
+- **Revert history is per main window.** Krita keeps one foreground per main window, shared by all its documents. The controller keeps the confirmed colour and the previous distinct colour for each window.
+- **Previews change only the display.** They never reach Krita or Revert history.
+- **Revert follows paint changes.** The Revert target moves only when the colour changes at Krita's 8-bit precision. Changing the hue of a grey does not move it.
 
 ```mermaid
-flowchart TD
-    U([user gesture]) --> V[Selector / Readout widget]
-    V -- "previewed / committed" --> D[Dock panel]
-    D --> C[Controller<br/><b>sole colour owner</b>]
-    C -- "ColourSnapshot(PresentedColour, kind)" --> D
-    D -- "show_colour to every view" --> V
-    C <-- "ports" --> K[(Krita foreground)]
+flowchart LR
+    EDIT[Selector or readout] -->|Preview, commit, cancel, revert| CONTROLLER[Controller]
+    CONTROLLER -->|Snapshot with Revert target| EDIT
+    CONTROLLER -->|Write, then read back| KRITA[Krita foreground]
+    KRITA -->|Readback or observed change| CONTROLLER
 ```
-
-</td>
-</tr>
-</table>
 
 ### 2.3 Picking up colour changes from Krita
 
-Krita has no "foreground changed" signal, so the controller polls. All routes lead to one idempotent function inside the controller. A short grace window suppresses polling syncs while the user is mid-gesture, so the picker never fights the hand that's painting. The exception is `canvasChanged` - a document switch is real news and always wins.
+The controller reads Krita's foreground every 250 ms, on `canvasChanged`, and when the dock opens, all through one path.
 
-```mermaid
-flowchart LR
-    T1["Poll timer (250 ms)"] --> ACQ
-    T2["canvasChanged"] --> ACQ
-    T3["Dock shown / new subscriber"] --> ACQ
-    ACQ["_acquire_foreground<br/><i>one idempotent path</i>"] --> CHECK{"same as our<br/>last commit?"}
-    CHECK -- yes --> DROP[drop the echo]
-    CHECK -- no --> BROADCAST[broadcast to views]
-```
+- **Unchanged colour:** no effect on the current gesture.
+- **External change** (colour swap, popup palette, another docker): the draft and any queued write are discarded, and the picker shows Krita's colour.
+- **Document switch:** handled as an external change. Documents in one window share Revert history; each window has its own.
+- **Failed or unreadable write:** the picker returns to the confirmed colour. A later read confirms the colour if Krita applied it.
 
-### 2.4 Selector state machine
+### 2.4 Picker gestures
 
-Each selector view is a small state machine. It is pure Python - no Qt - and the widget is just a thin shell around it.
-
-| State | When | Indicator |
-|-------|------|-----------|
-| `IDLE` | Showing a colour pushed from outside | From the model - solid ring, plus a dashed ring if the colour falls outside this slice |
-| `DRAGGING` | Mouse held down | At the cursor (snapped if out of gamut) |
-| `KEYBOARD` | Arrow / page-key nav | At the target pixel |
-| `PINNED` | After commit; holds the click spot until something external changes the colour | At the committed pixel |
-
-`IDLE` quietly redraws on every broadcast, and `PINNED` quietly swallows echoes of its own colour - both are no-op self-transitions, kept out of the diagram to keep it readable. The rules below spell them out.
-
-```mermaid
-flowchart LR
-    S(( )) --> IDLE([IDLE])
-    IDLE -- "press / key" --> FLIGHT(["DRAGGING / KEYBOARD<br/><i>in flight</i>"])
-    FLIGHT -- "commit" --> PINNED([PINNED])
-    FLIGHT -- "cancel" --> IDLE
-    PINNED -- "press / key" --> FLIGHT
-    PINNED == "external colour change" ==> IDLE
-    style S fill:#000,stroke:#000
-```
-
-A few rules the rest of the code leans on:
-
-- The anchor (the pixel the indicator sticks to) exists only inside an interaction state. `IDLE` has no memory of where you last clicked.
-- The indicator is a pure function of state. No `if`-ladders in the widget.
-- `PINNED` only swallows echoes of *its own* colour. Any other broadcast drops it back to `IDLE`.
-- Only the controller writes colour. Views never read each other.
-
-The readout panel runs the same idea with two states: `IDLE` and `EDITING`. While editing, any colour pushed from elsewhere is held aside (not applied). If you commit, your edit wins. If you cancel, the held colour comes back.
-`ReadoutPresenter` separately maps the chosen `PresentedColour`, active L/C/H values, and revert target into one immutable display state; the Qt panel only applies that state to its controls.
+- **Selectors** draw the indicator at the pointer or keyboard position during an edit, and keep it there after a commit so Krita's rounding does not shift it. External changes reset it.
+- **Keyboard edits** preview each step and commit once, on key release.
+- **The readout** sends the same requests as the selectors and shows the Revert target from the controller snapshot. External changes discard unfinished input.
 
 ### 2.5 Krita 5 and 6 support
 
@@ -153,7 +103,6 @@ flowchart LR
     style R fill:#e8a93f, color:#000000
 ```
 
-- **No flicker between views.** Self-feedback checks, `PINNED` echo checks, and adapter writes all compare colours in 8-bit sRGB - Krita's own precision, never raw float `==`. This kills a whole class of flicker bugs.
 - **Indicator doesn't drift after commit.** The model is queried in OKLCh, not OKLab. Recovering OKLCh from 8-bit paint drifts by ~0.001 - enough to lose the indicator after every commit. Asking in coordinates makes the answer exact.
 
 ---
@@ -162,7 +111,7 @@ flowchart LR
 
 Choices made to keep the picker fast under continuous drag:
 
-- **Cache the slice model.** The Qt-free `SelectorModelCache` rebuilds a slice only when its fixed coordinate changes - not on every preview tick. Views that are mid-gesture are skipped entirely.
+- **Cache the slice model.** The Qt-free `SelectorModelCache` rebuilds a slice when its fixed coordinate changes. A selector keeps its active gesture's model while refreshing the displayed preview.
 - **NumPy on the hot path.** Pixel maths, gamut masks, and snap searches are vectorised. Slice and slider images are RGBA buffers Qt can blit directly.
 - **Debounce commits.** Quick drags coalesce into one adapter write on the next event-loop turn - hundreds of mouse-move events become one Krita write.
 
@@ -171,8 +120,6 @@ Choices made to keep the picker fast under continuous drag:
 ## 5. Ground rules
 
 - **Write self-documenting code.** Let names do the talking. Add a comment only when the *why* isn't obvious from reading.
-- **Test first, test deep.** Cover every layer directly. Run the state machine against a fake context - no Qt. Run widget and dock tests offscreen with fake clocks and timers - no `sleep`, no flake. Use property tests (`hypothesis`, fixed seed) for round-trips, echo idempotence, indicator purity, and anchor lifetimes across random gestures.
 - **Keep contracts clean between layers.** Make the selector model a full abstract base class - no duck typing. Reach Krita through three named ports: `ForegroundAdapter`, `CommitScheduler`, `ForegroundTimer`. Check import rules with a test, not with trust.
 - **Keep host differences at the boundary.** Krita and Qt version details stay behind their dedicated interfaces.
-- **Prefer simple over clever.** One controller. One source of truth. One state machine per view family. No source tags. No skip-originator logic.
 - **Use what the platform gives.** Reach for Krita's `ManagedColor` for profile conversion, NumPy for pixel maths, and Qt's `QImage`, `QTimer`, and signals for the UI. Don't rewrite what already works.
