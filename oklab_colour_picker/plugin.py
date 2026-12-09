@@ -35,6 +35,7 @@ def register_plugin(*, krita_instance=None, krita_api: KritaFacade | None = None
     dock_class = create_dock_widget_class(
         krita_api.dock_widget_base,
         app_data_location=app_data_location,
+        krita_instance=app,
     )
     krita_api.register_dock_widget(app, DOCK_FACTORY_ID, dock_class)
     return True
@@ -46,13 +47,18 @@ def create_dock_widget_class(
     controller_factory: Callable | None = None,
     app_data_location: str | None = None,
     dependency_installer: Callable[[str], object] = install_numpy,
+    krita_instance=None,
 ) -> type:
+    history = None
+
     class OKLabColourPickerDock(dock_widget_base):
         def __init__(self) -> None:
+            nonlocal history
             super().__init__()
             self.setWindowTitle(DOCK_TITLE)
             self._controller = None
             self._panel = None
+            self._brush_observer = None
 
             try:
                 from oklab_colour_picker.ui.dock import ColourPickerDockPanel
@@ -71,16 +77,28 @@ def create_dock_widget_class(
                 self.setWidget(widget)
                 return
 
-            self._controller = _create_controller() if controller_factory is None else controller_factory()
-            self._panel = ColourPickerDockPanel(self._controller, self)
+            self._controller = (
+                _create_controller(krita_instance) if controller_factory is None else controller_factory()
+            )
+            if krita_instance is not None:
+                from oklab_colour_picker.infrastructure.krita_history import (
+                    BrushUseObserver,
+                    create_krita_colour_history,
+                )
+
+                if history is None:
+                    history = create_krita_colour_history(krita_instance)
+                self._brush_observer = BrushUseObserver(self, krita_instance, history)
+            self._panel = ColourPickerDockPanel(self._controller, self, history=history)
             self.setWidget(self._panel)
             if controller_factory is None:
                 self.destroyed.connect(self._controller.close)
 
         def canvasChanged(self, canvas) -> None:
-            if self._controller is None:
-                return
-            self._controller.sync_external_foreground()
+            if self._brush_observer is not None:
+                self._brush_observer.refresh_canvases()
+            if self._controller is not None:
+                self._controller.sync_external_foreground()
 
     OKLabColourPickerDock.__name__ = "OKLabColourPickerDock"
     return OKLabColourPickerDock
@@ -225,7 +243,7 @@ def _build_dependency_load_failure_widget():
     return widget
 
 
-def _create_controller():
+def _create_controller(krita_instance=None):
     from oklab_colour_picker.app.controller import ColourPickerController
     from oklab_colour_picker.infrastructure.krita_adapter import (
         KritaForegroundAdapter,
@@ -234,7 +252,7 @@ def _create_controller():
     )
 
     return ColourPickerController(
-        KritaForegroundAdapter(),
+        KritaForegroundAdapter(krita_instance),
         scheduler=QtSingleShotScheduler(),
         foreground_timer=QtForegroundTimer(),
     )
