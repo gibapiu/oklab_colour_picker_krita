@@ -97,11 +97,11 @@ class ReadoutPanel(QtWidgets.QWidget):
             selector_lch=self._rows.current_lch() if self._editing else None,
         )
         self._apply_display(
-            display, sync_axes=not self._editing, defer_tracks=kind is ChangeKind.PREVIEW
+            display, sync_axes=not self._editing, coalesce_tracks=kind is ChangeKind.PREVIEW
         )
 
     def _apply_display(
-        self, display: ReadoutDisplay, *, sync_axes: bool, defer_tracks: bool = False
+        self, display: ReadoutDisplay, *, sync_axes: bool, coalesce_tracks: bool = False
     ) -> None:
         if sync_axes:
             self._rows.set_lch(*display.selector_lch)
@@ -110,34 +110,29 @@ class ReadoutPanel(QtWidgets.QWidget):
         self._rows.set_handle_fallback(display.srgb8)
         self._swatch.set_revert_target(display.revert_hex)
 
-        if defer_tracks:
-            self._queue_track_refresh(display.selector_lch)
+        if coalesce_tracks and self._track_timer.remainingTime() > 0:
+            self._pending_track_lch = display.selector_lch
         else:
-            self.discard_pending_track_refresh()
-            self._track_presenter.refresh(self._rows, *display.selector_lch)
+            self._refresh_tracks(display.selector_lch)
 
-    def discard_pending_track_refresh(self) -> None:
-        self._track_timer.stop()
+    def _refresh_tracks(self, lch: tuple[float, float, float]) -> None:
         self._pending_track_lch = None
-
-    def _queue_track_refresh(self, lch: tuple[float, float, float]) -> None:
-        self._pending_track_lch = lch
-        if self._track_timer.isActive():
-            return
+        self._track_presenter.refresh(self._rows, *lch)
         screen = self.screen()
         refresh_rate = screen.refreshRate() if screen is not None else 0.0
         self._track_timer.start(math.ceil(1000.0 / (refresh_rate if refresh_rate > 0 else 60.0)))
 
     def _refresh_pending_tracks(self) -> None:
         lch = self._pending_track_lch
-        self._pending_track_lch = None
-        if lch is not None:
-            self._track_presenter.refresh(self._rows, *lch)
+        if lch is not None and self.isEnabled():
+            self._refresh_tracks(lch)
+        else:
+            self._pending_track_lch = None
 
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # type: ignore[override]
         super().resizeEvent(event)
         if self._pending_track_lch is None:
-            self._track_presenter.refresh(self._rows, *self._rows.current_lch())
+            self._refresh_tracks(self._rows.current_lch())
 
     def _emit_from_lch(
         self,

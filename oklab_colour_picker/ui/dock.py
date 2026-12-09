@@ -168,13 +168,12 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self, oklab: Sequence[float], *, committed: bool = True
     ) -> None:
         if committed:
-            self._commit_edit(oklab)
+            self._controller.request_foreground_commit(oklab)
         else:
             self._controller.set_preview_colour(oklab)
 
     def _on_colour_changed(self, snapshot: ColourSnapshot | None) -> None:
         if snapshot is None:
-            self._readout_panel.discard_pending_track_refresh()
             self.setEnabled(False)
         else:
             self._show_snapshot(snapshot)
@@ -252,12 +251,8 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
 
     def _connect_editor(self, editor: SelectorWidget | ReadoutPanel) -> None:
         editor.previewed.connect(self._controller.set_preview_colour)
-        editor.committed.connect(self._commit_edit)
+        editor.committed.connect(self._controller.request_foreground_commit)
         editor.edit_cancelled.connect(self._controller.cancel_edit)
-
-    def _commit_edit(self, intent: ColourIntent | Sequence[float]) -> None:
-        self._readout_panel.discard_pending_track_refresh()
-        self._controller.request_foreground_commit(intent)
 
 
 def _mode_spec(mode: SelectorMode) -> ModeSpec:

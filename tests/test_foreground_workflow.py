@@ -1,6 +1,7 @@
 """Krita foreground and Revert through the real dock controls."""
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 
@@ -203,6 +204,8 @@ def test_selector_drag_coalesces_gradients_and_refreshes_at_release(qtbot, picke
     readout = panel._readout_panel
     widget, start, end = _drag_target(panel, "selector")
     middle = start + (end - start) / 2
+    monkeypatch.setattr(readout, "screen", lambda: SimpleNamespace(refreshRate=lambda: 20.0))
+    qtbot.waitUntil(lambda: not readout._track_timer.isActive())
     refreshes = []
     monkeypatch.setattr(
         readout._track_presenter, "refresh", lambda _rows, *lch: refreshes.append(lch)
@@ -210,25 +213,30 @@ def test_selector_drag_coalesces_gradients_and_refreshes_at_release(qtbot, picke
 
     _mouse(widget, "press", start)
     first_hex = hex_field.text()
+    first = panel._current_snapshot.colour
+    assert refreshes == [first.selector_lch]
+
+    _mouse(widget, "move", start + (end - start) / 4)
     _mouse(widget, "move", middle)
     preview = panel._current_snapshot.colour
-    assert refreshes == []
+    assert refreshes == [first.selector_lch]
     assert hex_field.text() != first_hex
     assert readout._row_c.value() == pytest.approx(preview.intent.chroma, abs=0.001)
     assert widget.indicator_position() == (middle.x(), middle.y())
 
-    qtbot.waitUntil(lambda: len(refreshes) == 1)
-    assert refreshes == [preview.selector_lch]
+    qtbot.waitUntil(lambda: len(refreshes) == 2)
+    assert refreshes == [first.selector_lch, preview.selector_lch]
 
     _mouse(widget, "move", start)
-    assert len(refreshes) == 1
-    _mouse(widget, "release", end)
-    assert not readout._track_timer.isActive()
-    QtWidgets.QApplication.processEvents()
     assert len(refreshes) == 2
+    _mouse(widget, "release", end)
+    QtWidgets.QApplication.processEvents()
+    assert len(refreshes) == 3
     assert refreshes[-1] == panel._current_snapshot.colour.selector_lch
     assert refreshes[-1] != preview.selector_lch
     assert hex_field.text() == window.foreground
+    qtbot.waitUntil(lambda: not readout._track_timer.isActive())
+    assert len(refreshes) == 3
 
 
 def test_revert_alternates_between_the_last_two_colours(qtbot, picker):
