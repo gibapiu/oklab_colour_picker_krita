@@ -37,6 +37,11 @@ class ReadoutPanel(QtWidgets.QWidget):
         self._editing = False
         self._presenter = ReadoutPresenter()
         self._track_presenter = AxisTrackPresenter()
+        self._pending_track_lch: tuple[float, float, float] | None = None
+        self._track_timer = QtCore.QTimer(self)
+        self._track_timer.setSingleShot(True)
+        self._track_timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
+        self._track_timer.timeout.connect(self._refresh_pending_tracks)
 
         self._swatch = UnifiedSwatch(self)
         self._swatch.edit_started.connect(self._begin_edit)
@@ -91,22 +96,43 @@ class ReadoutPanel(QtWidgets.QWidget):
             previous=previous,
             selector_lch=self._rows.current_lch() if self._editing else None,
         )
-        self._apply_display(display, sync_axes=not self._editing)
+        self._apply_display(
+            display, sync_axes=not self._editing, coalesce_tracks=kind is ChangeKind.PREVIEW
+        )
 
-    def _apply_display(self, display: ReadoutDisplay, *, sync_axes: bool) -> None:
-        lightness, chroma, hue = display.selector_lch
+    def _apply_display(
+        self, display: ReadoutDisplay, *, sync_axes: bool, coalesce_tracks: bool = False
+    ) -> None:
         if sync_axes:
-            self._rows.set_lch(lightness, chroma, hue)
+            self._rows.set_lch(*display.selector_lch)
         self._swatch.set_srgb8(display.srgb8)
         self._swatch.set_oog_visible(display.out_of_gamut)
-        self._track_presenter.refresh(self._rows, lightness, chroma, hue)
         self._rows.set_handle_fallback(display.srgb8)
         self._swatch.set_revert_target(display.revert_hex)
 
+        if coalesce_tracks and self._track_timer.remainingTime() > 0:
+            self._pending_track_lch = display.selector_lch
+        else:
+            self._refresh_tracks(display.selector_lch)
+
+    def _refresh_tracks(self, lch: tuple[float, float, float]) -> None:
+        self._pending_track_lch = None
+        self._track_presenter.refresh(self._rows, *lch)
+        screen = self.screen()
+        refresh_rate = screen.refreshRate() if screen is not None else 0.0
+        self._track_timer.start(math.ceil(1000.0 / (refresh_rate if refresh_rate > 0 else 60.0)))
+
+    def _refresh_pending_tracks(self) -> None:
+        lch = self._pending_track_lch
+        if lch is not None and self.isEnabled():
+            self._refresh_tracks(lch)
+        else:
+            self._pending_track_lch = None
+
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # type: ignore[override]
         super().resizeEvent(event)
-        lightness, chroma, hue = self._rows.current_lch()
-        self._track_presenter.refresh(self._rows, lightness, chroma, hue)
+        if self._pending_track_lch is None:
+            self._refresh_tracks(self._rows.current_lch())
 
     def _emit_from_lch(
         self,

@@ -140,11 +140,12 @@ def test_axis_track_lightness_extremes_are_out_of_gamut_for_chroma():
         (256, 12),
     )
 
-    for column in (0, -1):
-        assert tuple(rgba[0, column, :3]) in {
-            (120, 120, 120),
-            (200, 200, 200),
-        }
+    light = (200, 200, 200, 255)
+    dark = (120, 120, 120, 255)
+    assert tuple(rgba[0, 0]) == light
+    assert tuple(rgba[4, 0]) == dark
+    assert tuple(rgba[0, -1]) == dark
+    assert tuple(rgba[4, -1]) == light
 
 
 def test_axis_track_rejects_unknown_axis():
@@ -177,15 +178,21 @@ def test_axis_track_hue_chroma_floor_lifts_neutral_colours():
 
 
 def test_axis_track_hue_chroma_floor_preserves_gamut_classification():
-    rgba = renderers.render_axis_track(
-        renderers.AXIS_H,
-        (0.5, color_math.SRGB_MAX_CHROMA * 0.95),
-        color_math.SRGB_MAX_CHROMA,
-        (256, 12),
-        hue_chroma_floor=0.001,
+    axis = renderers.AXIS_H
+    chroma_max = color_math.SRGB_MAX_CHROMA
+    size = (256, 12)
+    actual = renderers.render_axis_track(axis, (0.98, 0.012), chroma_max, size)
+    floored = renderers.render_axis_track(
+        axis, (0.98, 0.012), chroma_max, size, hue_chroma_floor=0.08
     )
+    at_floor = renderers.render_axis_track(axis, (0.98, 0.08), chroma_max, size)
 
-    assert np.any(np.all(rgba[..., :3] == 120, axis=-1))
+    # The checker changes shade between these rows, while solid columns do not.
+    actual_gaps = np.any(actual[0] != actual[4], axis=-1)
+    floored_gaps = np.any(floored[0] != floored[4], axis=-1)
+    at_floor_gaps = np.any(at_floor[0] != at_floor[4], axis=-1)
+    assert np.count_nonzero(actual_gaps) < np.count_nonzero(at_floor_gaps)
+    np.testing.assert_array_equal(floored_gaps, actual_gaps)
 
 
 def _quantize8(oklab):
