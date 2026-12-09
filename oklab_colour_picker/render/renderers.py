@@ -95,15 +95,15 @@ def render_axis_track(
 
     width, height = _validate_size(size)
     swept = _swept_values(axis, width, chroma_max)
-    oklch = _oklch_grid(axis, fixed, swept, height, width)
+    oklch = _oklch_row(axis, fixed, swept)
     if axis == AXIS_H and hue_chroma_floor > float(fixed[1]):
-        display_oklch = _oklch_grid(
-            axis, (float(fixed[0]), float(hue_chroma_floor)), swept, height, width
+        display_oklch = _oklch_row(
+            axis, (float(fixed[0]), float(hue_chroma_floor)), swept
         )
-        in_gamut, _ = _classify_track_pixels(oklch)
-        _, srgb8 = _classify_track_pixels(display_oklch)
+        in_gamut, _ = _classify_track_columns(oklch)
+        _, srgb8 = _classify_track_columns(display_oklch)
     else:
-        in_gamut, srgb8 = _classify_track_pixels(oklch)
+        in_gamut, srgb8 = _classify_track_columns(oklch)
     return _compose_track_rgba(srgb8, in_gamut, width, height)
 
 
@@ -118,39 +118,33 @@ def _swept_values(axis: str, width: int, chroma_max: float) -> np.ndarray:
     raise ValueError(f"unknown axis: {axis!r}")
 
 
-def _oklch_grid(
+def _oklch_row(
     axis: str,
     fixed: tuple[float, float],
     swept: np.ndarray,
-    height: int,
-    width: int,
 ) -> np.ndarray:
-    # Build the per-column OKLCh triple, then broadcast to (height, width, 3).
     if axis == AXIS_L:
         chroma, hue = float(fixed[0]), float(fixed[1])
-        lightness = swept
-        oklch_row = np.stack(
-            (lightness, np.full_like(swept, chroma), np.full_like(swept, hue)),
+        return np.stack(
+            (swept, np.full_like(swept, chroma), np.full_like(swept, hue)),
             axis=-1,
         )
-    elif axis == AXIS_C:
+    if axis == AXIS_C:
         lightness, hue = float(fixed[0]), float(fixed[1])
-        oklch_row = np.stack(
+        return np.stack(
             (np.full_like(swept, lightness), swept, np.full_like(swept, hue)),
             axis=-1,
         )
-    elif axis == AXIS_H:
+    if axis == AXIS_H:
         lightness, chroma = float(fixed[0]), float(fixed[1])
-        oklch_row = np.stack(
+        return np.stack(
             (np.full_like(swept, lightness), np.full_like(swept, chroma), swept),
             axis=-1,
         )
-    else:
-        raise ValueError(f"unknown axis: {axis!r}")
-    return np.broadcast_to(oklch_row[None, :, :], (height, width, 3))
+    raise ValueError(f"unknown axis: {axis!r}")
 
 
-def _classify_track_pixels(oklch: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _classify_track_columns(oklch: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     oklab = color_math.oklch_to_oklab(oklch)
     srgb = color_math.oklab_to_srgb(oklab)
     in_gamut = color_math.in_srgb_gamut(srgb, epsilon=1e-6)
@@ -160,20 +154,16 @@ def _classify_track_pixels(oklch: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _compose_track_rgba(
     srgb8: np.ndarray, in_gamut: np.ndarray, width: int, height: int
 ) -> np.ndarray:
-    pattern = _checker_tile(width, height)
-    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    rgba = np.empty((height, width, 4), dtype=np.uint8)
     rgba[..., :3] = srgb8
     rgba[..., 3] = 255
-    out_of_gamut = ~in_gamut
-    if np.any(out_of_gamut):
-        rgba[out_of_gamut] = np.where(
-            pattern[out_of_gamut][..., None],
+    gap_columns = np.flatnonzero(~in_gamut)
+    if gap_columns.size:
+        rows = np.arange(height)[:, None]
+        light_tile = ((gap_columns // _GAMUT_GAP_TILE) + (rows // _GAMUT_GAP_TILE)) % 2 == 0
+        rgba[:, gap_columns] = np.where(
+            light_tile[..., None],
             _GAMUT_GAP_LIGHT,
             _GAMUT_GAP_DARK,
         )
     return rgba
-
-
-def _checker_tile(width: int, height: int) -> np.ndarray:
-    y, x = np.indices((height, width))
-    return ((x // _GAMUT_GAP_TILE) + (y // _GAMUT_GAP_TILE)) % 2 == 0
