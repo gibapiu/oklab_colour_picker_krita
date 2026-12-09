@@ -198,6 +198,39 @@ def test_revert_restores_confirmed_colour_after_drag(qtbot, picker, poll_timer, 
     assert hex_field.text() == ORIGINAL
 
 
+def test_selector_drag_coalesces_gradients_and_refreshes_at_release(qtbot, picker, monkeypatch):
+    window, _, panel, hex_field, _ = picker
+    readout = panel._readout_panel
+    widget, start, end = _drag_target(panel, "selector")
+    middle = start + (end - start) / 2
+    refreshes = []
+    monkeypatch.setattr(
+        readout._track_presenter, "refresh", lambda _rows, *lch: refreshes.append(lch)
+    )
+
+    _mouse(widget, "press", start)
+    first_hex = hex_field.text()
+    _mouse(widget, "move", middle)
+    preview = panel._current_snapshot.colour
+    assert refreshes == []
+    assert hex_field.text() != first_hex
+    assert readout._row_c.value() == pytest.approx(preview.intent.chroma, abs=0.001)
+    assert widget.indicator_position() == (middle.x(), middle.y())
+
+    qtbot.waitUntil(lambda: len(refreshes) == 1)
+    assert refreshes == [preview.selector_lch]
+
+    _mouse(widget, "move", start)
+    assert len(refreshes) == 1
+    _mouse(widget, "release", end)
+    assert not readout._track_timer.isActive()
+    QtWidgets.QApplication.processEvents()
+    assert len(refreshes) == 2
+    assert refreshes[-1] == panel._current_snapshot.colour.selector_lch
+    assert refreshes[-1] != preview.selector_lch
+    assert hex_field.text() == window.foreground
+
+
 def test_revert_alternates_between_the_last_two_colours(qtbot, picker):
     window, _, _, hex_field, revert = picker
     for colour in (BACKGROUND, EXTERNAL):
