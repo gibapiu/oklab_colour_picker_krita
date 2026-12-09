@@ -36,7 +36,7 @@ class ColourSnapshot:
     previous: ColourIntent | None = None
 
 
-ColourListener = Callable[[ColourSnapshot], None]
+ColourListener = Callable[[ColourSnapshot | None], None]
 FallbackStrategyProvider = Callable[[ColourIntent], FallbackStrategy]
 LOGGER = logging.getLogger(__name__)
 
@@ -145,9 +145,8 @@ class ColourPickerController:
             self._broadcast(scope, ChangeKind.PREVIEW)
 
     def cancel_edit(self) -> None:
-        if scope := self._active:
-            self._draft = None
-            self._broadcast(scope, ChangeKind.ROLLBACK)
+        if self._draft:
+            self._roll_back()
 
     def request_foreground_commit(self, value: ColourIntent | Sequence[float]) -> None:
         if scope := self._active:
@@ -161,18 +160,16 @@ class ColourPickerController:
     def sync_external_foreground(self) -> None:
         view = self._adapter.active_view()
         if view is None:
-            self._active = None
-            self._clear_edit()
+            self._lose_foreground()
             return
 
         foreground = self._adapter.read_foreground(view)
         if foreground is None:
             if self._active and self._active.view != view:
-                self._active = None
-                self._clear_edit()
+                self._lose_foreground()
             elif self._pending:
                 self._pending = None
-                self.cancel_edit()
+                self._roll_back()
             return
 
         if self._active and self._active.view == view:
@@ -213,7 +210,7 @@ class ColourPickerController:
         if not intent.quantized_paint_equal(active.confirmed):
             readback = self._adapter.write_foreground(active.view, intent.paint_oklab)
         if readback is None:
-            self.cancel_edit()
+            self._roll_back()
         else:
             self._confirm(readback, ChangeKind.COMMIT, requested=intent)
 
@@ -246,6 +243,16 @@ class ColourPickerController:
         self._clear_edit()
         self._broadcast(active, kind)
 
+    def _roll_back(self) -> None:
+        self._draft = None
+        self._broadcast(self._active, ChangeKind.ROLLBACK)
+
+    def _lose_foreground(self) -> None:
+        lost, self._active = self._active, None
+        self._clear_edit()
+        if lost:
+            self._publish(None)
+
     def _clear_edit(self) -> None:
         self._draft = None
         self._pending = None
@@ -258,11 +265,13 @@ class ColourPickerController:
 
     def _broadcast(self, scope: _WindowForeground, kind: ChangeKind) -> None:
         if self._colour_listeners:
-            snapshot = self._snapshot(scope, kind)
-            for listener in tuple(self._colour_listeners):
-                self._notify(listener, snapshot)
+            self._publish(self._snapshot(scope, kind))
 
-    def _notify(self, listener: ColourListener, snapshot: ColourSnapshot) -> None:
+    def _publish(self, snapshot: ColourSnapshot | None) -> None:
+        for listener in tuple(self._colour_listeners):
+            self._notify(listener, snapshot)
+
+    def _notify(self, listener: ColourListener, snapshot: ColourSnapshot | None) -> None:
         try:
             listener(snapshot)
         except Exception:

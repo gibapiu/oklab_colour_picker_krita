@@ -61,6 +61,7 @@ The controller reads Krita's foreground every 250 ms, on `canvasChanged`, and wh
 - **External change** (colour swap, popup palette, another docker): the draft and any queued write are discarded, and the picker shows Krita's colour.
 - **Document switch:** handled as an external change. Documents in one window share Revert history; each window has its own.
 - **Failed or unreadable write:** the picker returns to the confirmed colour. A later read confirms the colour if Krita applied it.
+- **No open document:** the picker is disabled and any queued write is discarded. It is enabled again when a document becomes active.
 
 ### 2.4 Picker gestures
 

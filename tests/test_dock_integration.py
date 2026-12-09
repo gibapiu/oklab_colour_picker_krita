@@ -99,7 +99,7 @@ def test_active_slice_coordinate_change_refreshes_the_fallback_plane(qtbot):
 
 
 def test_selector_widget_signals_emit_intent_not_presentation(qtbot):
-    controller = FakeController()
+    controller = FakeController(selected_colour=[0.5, 0.0, 0.0])
     panel = ColourPickerDockPanel(controller)
     qtbot.addWidget(panel)
     panel.set_mode(SelectorMode.LIGHTNESS_CHROMA_SLICE)

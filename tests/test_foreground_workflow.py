@@ -369,12 +369,9 @@ def test_new_main_window_keeps_the_hue_of_a_grey(qtbot, krita, picker):
     assert hue.value() == 210
 
 
-@pytest.mark.xfail(strict=True, reason="The dock stays editable when the last canvas closes")
-def test_last_document_closes_with_revert_available(qtbot, picker):
+def test_picker_is_disabled_while_no_document_is_open(qtbot, picker):
     window, dock, panel, hex_field, revert = picker
-    _type_hex(qtbot, hex_field, EXTERNAL)
-    qtbot.keyClick(hex_field, QtCore.Qt.Key.Key_Return)
-    QtWidgets.QApplication.processEvents()
+    _commit_hex(qtbot, hex_field, EXTERNAL)
     assert window.foreground == EXTERNAL and revert.isEnabled()
 
     window.active_canvas = None
@@ -382,6 +379,12 @@ def test_last_document_closes_with_revert_available(qtbot, picker):
     assert not revert.isEnabled()
     assert not hex_field.isEnabled()
     assert not panel.active_selector.isEnabled()
+
+    window.active_canvas = object()
+    dock.canvasChanged(window.active_canvas)
+    assert hex_field.isEnabled() and panel.active_selector.isEnabled()
+    assert hex_field.text() == EXTERNAL
+    assert ORIGINAL in revert.toolTip()
 
 
 @pytest.mark.parametrize("write_result", ["failed", "unreadable", "adjusted"])

@@ -127,6 +127,7 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._controller.set_fallback_strategy_provider(
             lambda intent: self._selector_model_cache.fallback_strategy_for(self.mode, intent)
         )
+        self.setEnabled(False)
         listener = self._on_colour_changed
         controller.add_colour_listener(listener)
 
@@ -171,11 +172,18 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         else:
             self._controller.set_preview_colour(oklab)
 
-    def _on_colour_changed(self, snapshot: ColourSnapshot) -> None:
+    def _on_colour_changed(self, snapshot: ColourSnapshot | None) -> None:
+        if snapshot is None:
+            self.setEnabled(False)
+        else:
+            self._show_snapshot(snapshot)
+
+    def _show_snapshot(self, snapshot: ColourSnapshot) -> None:
         self._current_snapshot = snapshot
         self._readout_panel.show_colour(snapshot.colour, snapshot.kind, previous=snapshot.previous)
         for mode, widget in self._selectors.items():
             self._show_on_selector(widget, mode, snapshot)
+        self.setEnabled(True)
 
     def _show_on_selector(
         self, widget: SelectorWidget, mode: SelectorMode, snapshot: ColourSnapshot

@@ -134,7 +134,6 @@ def test_neutral_hue_survives_document_switch(foreground_workflow):
     assert controller.selected_intent.hue == pytest.approx(hue)
 
 
-@pytest.mark.xfail(strict=True, reason="Losing the last canvas currently sends no update")
 def test_last_document_close_notifies_the_dock_and_cancels_queued_write(foreground_workflow):
     controller, adapter, scheduler, timer = foreground_workflow
     updates = []
@@ -150,7 +149,6 @@ def test_last_document_close_notifies_the_dock_and_cancels_queued_write(foregrou
     assert updates
 
 
-@pytest.mark.xfail(strict=True, reason="Cancelling without a draft currently broadcasts rollback")
 def test_cancelling_unchanged_edit_leaves_the_current_display_alone(foreground_workflow):
     controller, adapter, scheduler, _ = foreground_workflow
     updates = []
