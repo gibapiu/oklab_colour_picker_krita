@@ -94,6 +94,11 @@ class BrushUseObserver(QtCore.QObject):
         self._shown = False
         self._dock_visible = dock.isVisible()
         self._canvases: set[QtWidgets.QWidget] = set()
+        self._pending_canvases: set[QtWidgets.QWidget] = set()
+        # Destroy the deferred refresh along with the observer when the dock goes away.
+        self._raise_filter_timer = QtCore.QTimer(self)
+        self._raise_filter_timer.setSingleShot(True)
+        self._raise_filter_timer.timeout.connect(self._raise_pending_filters)
         self._key_target: QtWidgets.QWidget | None = None
         self._space_held = False
         self._stroke: _Stroke | None = None
@@ -122,8 +127,11 @@ class BrushUseObserver(QtCore.QObject):
                 self._canvases.add(canvas)
             self._track_keys_on(QtWidgets.QApplication.focusWidget())
             # Krita may add its own canvas filter after this refresh; stay in front of it.
-            for canvas in canvases:
-                self._raise_filter_later(canvas)
+            self._pending_canvases = canvases
+            if canvases:
+                self._raise_filter_timer.start(0)
+            else:
+                self._raise_filter_timer.stop()
         except Exception:
             self._handle_failure()
 
@@ -174,15 +182,19 @@ class BrushUseObserver(QtCore.QObject):
             widget.installEventFilter(self)
 
     def _raise_filter_later(self, canvas: QtWidgets.QWidget) -> None:
-        QtCore.QTimer.singleShot(0, lambda: self._raise_filter(canvas))
+        self._pending_canvases.add(canvas)
+        self._raise_filter_timer.start(0)
 
-    def _raise_filter(self, canvas: QtWidgets.QWidget) -> None:
-        try:
-            if canvas in self._canvases:
+    @QtCore.pyqtSlot()
+    def _raise_pending_filters(self) -> None:
+        canvases = self._pending_canvases
+        self._pending_canvases = set()
+        for canvas in canvases:
+            try:
                 canvas.installEventFilter(self)
-        except RuntimeError:
-            # The canvas or this observer was destroyed before the deferred call ran.
-            pass
+            except RuntimeError:
+                # Krita may destroy a canvas before the timer fires.
+                pass
 
     def eventFilter(self, watched, event) -> bool:
         try:
