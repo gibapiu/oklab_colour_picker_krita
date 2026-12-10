@@ -131,7 +131,7 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._history_strip = ColourHistoryStrip(self)
         self._history_strip.recalled.connect(self._recall_history_colour)
         self._history_strip.cleared.connect(self._history.clear)
-        self._menu_button = self._build_menu()
+        self._tabs.setCornerWidget(self._build_menu(), QtCore.Qt.Corner.TopLeftCorner)
         self._readout_panel = ReadoutPanel(self)
         self._connect_editor(self._readout_panel)
         self._readout_panel.revert_requested.connect(self._controller.request_revert)
@@ -202,7 +202,9 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._set_colour_controls_enabled(True)
 
     def _set_colour_controls_enabled(self, enabled: bool) -> None:
-        self._tabs.setEnabled(enabled)
+        self._tabs.tabBar().setEnabled(enabled)
+        for selector in self._selectors.values():
+            selector.setEnabled(enabled)
         self._readout_panel.setEnabled(enabled)
         self._history_strip.set_recall_enabled(enabled)
 
@@ -242,6 +244,7 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
             seed = self._controller.selected_intent or DEFAULT_INTENT
         spec = _mode_spec(mode)
         widget = spec.widget_factory(self._selector_model_cache.model_for(mode, seed), self)
+        widget.setEnabled(self._tabs.tabBar().isEnabled())
         widget.setObjectName(spec.object_name)
         self._connect_editor(widget)
         self._selectors[mode] = widget
@@ -267,15 +270,12 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
-        layout.addWidget(self._menu_button, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
-        selector_area = QtWidgets.QHBoxLayout()
-        selector_area.addWidget(self._history_strip)
-        selector_area.addWidget(self._tabs, stretch=1)
-        layout.addLayout(selector_area, stretch=1)
+        layout.addWidget(self._tabs, stretch=1)
         layout.addWidget(self._readout_panel)
+        layout.addWidget(self._history_strip)
 
     def _build_menu(self) -> QtWidgets.QToolButton:
-        button = QtWidgets.QToolButton(self)
+        button = QtWidgets.QToolButton(self._tabs)
         button.setText("☰")
         button.setAccessibleName("Colour Picker Settings")
         button.setToolTip("Colour Picker Settings")

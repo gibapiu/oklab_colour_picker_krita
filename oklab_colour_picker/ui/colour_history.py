@@ -6,6 +6,9 @@ from oklab_colour_picker.domain.color_math import srgb_to_oklab
 from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidgets
 
 
+_SWATCH_SIZE = 24
+
+
 class ColourHistoryStrip(QtWidgets.QWidget):
     recalled = QtCore.pyqtSignal(object)
     cleared = QtCore.pyqtSignal()
@@ -19,29 +22,37 @@ class ColourHistoryStrip(QtWidgets.QWidget):
         self._clear.setAutoRaise(True)
         self._clear.setAccessibleName("Clear Colour History")
         self._clear.setToolTip("Clear Colour History")
-        self._clear.setIcon(self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_DialogResetButton))
+        # self._clear.setIcon(self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_DialogCloseButton))
+        self._clear.setText("⊘")
+        self._clear.setFixedSize(_SWATCH_SIZE, _SWATCH_SIZE)
         self._clear.setEnabled(False)
         self._clear.clicked.connect(self.cleared)
 
         content = QtWidgets.QWidget()
-        self._swatches = QtWidgets.QVBoxLayout(content)
+        self._swatches = QtWidgets.QHBoxLayout(content)
         self._swatches.setContentsMargins(0, 0, 0, 0)
         self._swatches.setSpacing(2)
+        self._swatches.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetMinAndMaxSize)
         self._swatches.addStretch()
 
         self._scroll = QtWidgets.QScrollArea(self)
         self._scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self._scroll.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
         self._scroll.setWidgetResizable(True)
-        self._scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setWidget(content)
-        scrollbar_width = self.style().pixelMetric(QtWidgets.QStyle.PixelMetric.PM_ScrollBarExtent)
-        self._scroll.setFixedWidth(26 + scrollbar_width)
+        self._scroll.setFixedHeight(_SWATCH_SIZE)
+        self._scroll.horizontalScrollBar().rangeChanged.connect(self._fit_scroll_height)
 
-        layout = QtWidgets.QVBoxLayout(self)
+        layout = QtWidgets.QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
-        layout.addWidget(self._clear, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(self._scroll)
+        layout.addWidget(self._clear, alignment=QtCore.Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self._scroll, stretch=1)
+
+    def _fit_scroll_height(self, _minimum: int, maximum: int) -> None:
+        scrollbar_height = self._scroll.horizontalScrollBar().sizeHint().height() if maximum else 0
+        self._scroll.setFixedHeight(_SWATCH_SIZE + scrollbar_height)
 
     def set_recall_enabled(self, enabled: bool) -> None:
         self._scroll.setEnabled(enabled)
@@ -57,7 +68,7 @@ class ColourHistoryStrip(QtWidgets.QWidget):
         for index, rgb in enumerate(colours):
             self._swatches.insertWidget(index, self._make_swatch(rgb))
         self._clear.setEnabled(bool(colours))
-        self._scroll.verticalScrollBar().setValue(0)
+        self._scroll.horizontalScrollBar().setValue(0)
 
     def _make_swatch(self, rgb: bytes) -> QtWidgets.QToolButton:
         colour = QtGui.QColor(*rgb)
@@ -66,7 +77,7 @@ class ColourHistoryStrip(QtWidgets.QWidget):
         button = QtWidgets.QToolButton(self)
         button.setIcon(QtGui.QIcon(patch))
         button.setIconSize(patch.size())
-        button.setFixedSize(24, 24)
+        button.setFixedSize(_SWATCH_SIZE, _SWATCH_SIZE)
         button.setToolTip(colour.name().upper())
         button.setAccessibleName(f"Use {colour.name().upper()}")
         button.clicked.connect(

@@ -14,11 +14,11 @@ from oklab_colour_picker.infrastructure.krita_adapter import (
     KritaForegroundAdapter,
     QtSingleShotScheduler,
 )
-from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtWidgets
+from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidgets
 from oklab_colour_picker.plugin import create_dock_widget_class
 from oklab_colour_picker.ui.readout.swatch import UnifiedSwatch
 from tests.helpers import FakeForegroundTimer
-from tests.qt_helpers import key_event, mouse_event
+from tests.qt_helpers import focus_event, key_event, mouse_event
 
 
 ORIGINAL = "#754961"
@@ -315,17 +315,25 @@ def test_history_size_visibility_and_swatches_survive_reopening(qtbot, painting_
     assert _history_colours(panel) == expected
 
     tab_area = panel.findChild(QtWidgets.QTabWidget)
-    first_swatch = _visible_history_buttons(panel)[0]
-    assert first_swatch.mapTo(panel, first_swatch.rect().topRight()).x() < tab_area.x()
-    foreground_swatch = panel.findChild(UnifiedSwatch)
-    assert first_swatch.mapTo(panel, first_swatch.rect().bottomLeft()).y() < foreground_swatch.mapTo(
-        panel, QtCore.QPoint()
-    ).y()
-    shown_width = tab_area.width()
+    menu_button = tab_area.cornerWidget(QtCore.Qt.Corner.TopLeftCorner)
+    assert menu_button.menu() is settings
+    tab_bar = tab_area.tabBar().geometry()
+    assert menu_button.geometry().right() < tab_bar.left()
+    assert tab_bar.top() <= menu_button.geometry().center().y() <= tab_bar.bottom()
+    first, second, *_ = _visible_history_buttons(panel)
+    first_position = first.mapTo(panel, QtCore.QPoint())
+    second_position = second.mapTo(panel, QtCore.QPoint())
+    assert first_position.y() == second_position.y()
+    assert first_position.x() < second_position.x()
+    assert all(
+        first_position.y() > slider.mapTo(panel, slider.rect().bottomLeft()).y()
+        for slider in panel.findChildren(QtWidgets.QSlider)
+    )
+    shown_height = tab_area.height()
     show = next(action for action in settings.actions() if action.text() == "Show Colour History")
     show.trigger()
     QtWidgets.QApplication.processEvents()
-    assert tab_area.width() > shown_width
+    assert tab_area.height() > shown_height
 
     window.foreground = "#111111"
     _paint(canvas)
@@ -338,6 +346,25 @@ def test_history_size_visibility_and_swatches_survive_reopening(qtbot, painting_
     assert _history_colours(reopened) == expected
     _paint(canvas)
     assert _history_colours(reopened) == ["#111111", *expected[:2]]
+
+
+def test_history_scrolls_horizontally_to_the_oldest_swatch(qtbot, painting_workspace):
+    window, canvas, _eraser, open_picker = painting_workspace
+    panel = open_picker()
+    panel.parentWidget().setFixedWidth(270)
+    colours = [f"#{channel:02x}4a66" for channel in range(20, 140, 10)]
+    for colour in colours:
+        window.foreground = colour
+        _paint(canvas)
+
+    history = panel.findChild(QtWidgets.QScrollArea)
+    scrollbar = history.horizontalScrollBar()
+    oldest = _visible_history_buttons(panel)[-1]
+    assert oldest.mapTo(history.viewport(), oldest.rect().center()).x() > history.viewport().width()
+    qtbot.keyClick(scrollbar, QtCore.Qt.Key.Key_End)
+    assert history.viewport().rect().contains(oldest.mapTo(history.viewport(), oldest.rect().center()))
+    _click(qtbot, oldest)
+    assert window.foreground == colours[0]
 
 
 def test_history_only_records_while_picker_is_open(painting_workspace):
@@ -375,6 +402,91 @@ def test_brush_observation_recovers_after_krita_api_errors(painting_workspace, m
     assert _history_colours(panel) == []
     assert caplog.text.count("Could not observe Krita brush use") == 1
 
+    _paint(canvas)
+    assert _history_colours(panel) == [ORIGINAL]
+
+
+class KritaCanvasInput(QtCore.QObject):
+    """Consumes canvas input and moves its filter to the front on focus, like Krita's."""
+
+    _CONSUMED = {
+        QtCore.QEvent.Type.MouseButtonPress,
+        QtCore.QEvent.Type.MouseButtonRelease,
+        QtCore.QEvent.Type.KeyPress,
+    }
+
+    def __init__(self, canvas):
+        super().__init__(canvas)
+        canvas.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QtCore.QEvent.Type.FocusIn:
+            watched.removeEventFilter(self)
+            watched.installEventFilter(self)
+        return event.type() in self._CONSUMED
+
+
+def _enter(canvas):
+    point = QtCore.QPointF(canvas.rect().center())
+    QtCore.QCoreApplication.sendEvent(canvas, QtGui.QEnterEvent(point, point, point))
+    QtWidgets.QApplication.processEvents()
+
+
+def test_history_moves_ahead_of_krita_canvas_input(qtbot, painting_workspace):
+    window, canvas, _eraser, open_picker = painting_workspace
+    panel = open_picker()
+
+    KritaCanvasInput(canvas)
+    _paint(canvas)
+    assert _history_colours(panel) == []
+    _enter(canvas)
+    _paint(canvas)
+    assert _history_colours(panel) == [ORIGINAL]
+
+    window.foreground = EXTERNAL
+    QtCore.QCoreApplication.sendEvent(canvas, focus_event("in"))
+    QtWidgets.QApplication.processEvents()
+    _paint(canvas)
+    assert _history_colours(panel) == [EXTERNAL, ORIGINAL]
+
+    window.foreground = BACKGROUND
+    panel.parentWidget().canvasChanged(object())
+    KritaCanvasInput(canvas)
+    QtWidgets.QApplication.processEvents()
+    _paint(canvas)
+    assert _history_colours(panel) == [BACKGROUND, EXTERNAL, ORIGINAL]
+
+
+def test_first_mouse_stroke_that_focuses_the_canvas_is_recorded(qtbot, painting_workspace):
+    window, canvas, _eraser, open_picker = painting_workspace
+    canvas.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+    panel = open_picker()
+    KritaCanvasInput(canvas)
+    _enter(canvas)
+    editor = panel.findChild(UnifiedSwatch).findChild(QtWidgets.QLineEdit)
+    editor.setFocus()
+    qtbot.waitUntil(lambda: QtWidgets.QApplication.focusWidget() is editor)
+
+    window.foreground = EXTERNAL
+    qtbot.mouseClick(canvas, QtCore.Qt.MouseButton.LeftButton)
+    QtWidgets.QApplication.processEvents()
+    assert QtWidgets.QApplication.focusWidget() is canvas
+    assert _history_colours(panel) == [EXTERNAL]
+
+
+def test_space_held_in_a_docker_skips_the_canvas_drag(qtbot, painting_workspace):
+    window, canvas, _eraser, open_picker = painting_workspace
+    panel = open_picker()
+    panel.window().activateWindow()
+    editor = panel.findChild(UnifiedSwatch).findChild(QtWidgets.QLineEdit)
+    editor.setFocus()
+    qtbot.waitUntil(lambda: QtWidgets.QApplication.focusWidget() is editor)
+
+    QtCore.QCoreApplication.sendEvent(editor, key_event("press", "Space"))
+    _paint(canvas)
+    assert _history_colours(panel) == []
+
+    QtCore.QCoreApplication.sendEvent(editor, key_event("release", "Space"))
     _paint(canvas)
     assert _history_colours(panel) == [ORIGINAL]
 
@@ -625,6 +737,7 @@ def test_picker_is_disabled_while_no_document_is_open(qtbot, picker):
     assert not revert.isEnabled()
     assert not hex_field.isEnabled()
     assert not panel.active_selector.isEnabled()
+    assert panel.findChild(QtWidgets.QTabWidget).cornerWidget(QtCore.Qt.Corner.TopLeftCorner).isEnabled()
 
     window.active_canvas = object()
     dock.canvasChanged(window.active_canvas)

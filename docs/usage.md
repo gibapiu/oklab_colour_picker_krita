@@ -27,15 +27,15 @@ or H slider underneath.
 
 ## Colour History
 
-The column to the left of the selector tabs keeps recent freehand brush colours, newest first.
+The row below the L/C/H sliders keeps recent freehand brush colours, newest first.
 Click a swatch to restore it as the foreground colour.
-Use the button at the top of the column to clear the list.
+Use the button at the start of the row to clear the list.
 
-Use the picker’s upper-left menu to set:
+Use the menu at the left end of the tab bar to set:
 - **History Size** (3–32 colours, default is 12)
 - toggle **Show Colour History**.
 
-Hiding the column frees its space. Colour history records only while the picker and history column are visible.
+Hiding the row frees its space. Colour history records only while the picker and history row are visible.
 The saved swatches and settings are restored when Krita restarts.
 
 ## Out of gamut

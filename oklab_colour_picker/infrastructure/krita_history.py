@@ -94,6 +94,7 @@ class BrushUseObserver(QtCore.QObject):
         self._shown = False
         self._dock_visible = dock.isVisible()
         self._canvases: set[QtWidgets.QWidget] = set()
+        self._key_target: QtWidgets.QWidget | None = None
         self._space_held = False
         self._stroke: _Stroke | None = None
         self._reported_error = False
@@ -104,27 +105,33 @@ class BrushUseObserver(QtCore.QObject):
 
     def refresh_canvases(self) -> None:
         try:
-            parent = self._dock.parentWidget()
+            window = self._observed_window()
             canvases = set()
-            if self._dock_visible and self._shown and parent is not None:
+            if window is not None:
                 canvases = {
-                    widget for widget in parent.window().findChildren(QtWidgets.QWidget)
+                    widget for widget in window.findChildren(QtWidgets.QWidget)
                     if _is_canvas_widget(widget)
                 }
             if canvases != self._canvases:
                 self._reset()
             for canvas in self._canvases - canvases:
-                try:
-                    canvas.removeEventFilter(self)
-                except RuntimeError:
-                    # Qt already removed the filter when it destroyed the canvas.
-                    pass
+                _remove_filter(canvas, self)
                 self._canvases.remove(canvas)
             for canvas in canvases:
                 canvas.installEventFilter(self)
                 self._canvases.add(canvas)
+            self._track_keys_on(QtWidgets.QApplication.focusWidget())
+            # Krita may add its own canvas filter after this refresh; stay in front of it.
+            for canvas in canvases:
+                self._raise_filter_later(canvas)
         except Exception:
             self._handle_failure()
+
+    def _observed_window(self) -> QtWidgets.QWidget | None:
+        parent = self._dock.parentWidget()
+        if not (self._dock_visible and self._shown) or parent is None:
+            return None
+        return parent.window()
 
     def _set_dock_visible(self, visible: bool) -> None:
         self._dock_visible = visible
@@ -137,31 +144,67 @@ class BrushUseObserver(QtCore.QObject):
 
     def _focus_changed(self, _old, focused) -> None:
         try:
-            if self._dock_visible and self._shown and _is_canvas_widget(focused):
-                # Krita raises its input filter when a canvas gets focus.
-                if focused in self._canvases:
-                    focused.installEventFilter(self)
-                else:
-                    parent = self._dock.parentWidget()
-                    if parent is not None and focused.window() == parent.window():
-                        self.refresh_canvases()
+            if _is_canvas_widget(focused) and focused not in self._canvases:
+                window = self._observed_window()
+                if window is not None and focused.window() == window:
+                    self.refresh_canvases()
+                    return
+            self._track_keys_on(focused)
+            if focused in self._canvases:
+                # Krita raises its input filter on FocusIn, before the focusing press is delivered.
+                focused.installEventFilter(self)
         except Exception:
             self._handle_failure()
+
+    def _track_keys_on(self, widget: QtWidgets.QWidget | None) -> None:
+        """Watch keys on ``widget`` while it has focus in the observed window outside the canvases."""
+
+        # Krita polls held keys when its canvas lacks focus, so Space held in a docker still pans.
+        window = self._observed_window()
+        if widget is not None and (
+            window is None or widget in self._canvases or widget.window() != window
+        ):
+            widget = None
+        if widget is self._key_target:
+            return
+        if self._key_target is not None:
+            _remove_filter(self._key_target, self)
+        self._key_target = widget
+        if widget is not None:
+            widget.installEventFilter(self)
+
+    def _raise_filter_later(self, canvas: QtWidgets.QWidget) -> None:
+        QtCore.QTimer.singleShot(0, lambda: self._raise_filter(canvas))
+
+    def _raise_filter(self, canvas: QtWidgets.QWidget) -> None:
+        try:
+            if canvas in self._canvases:
+                canvas.installEventFilter(self)
+        except RuntimeError:
+            # The canvas or this observer was destroyed before the deferred call ran.
+            pass
 
     def eventFilter(self, watched, event) -> bool:
         try:
             kind = event.type()
             if kind in (_EVENT.MouseMove, _EVENT.TabletMove):
                 return False
-            if kind in (_EVENT.FocusOut, _EVENT.WindowDeactivate, _EVENT.Hide):
+            if kind in (_EVENT.KeyPress, _EVENT.KeyRelease):
+                if not event.isAutoRepeat():
+                    self._on_key(kind, event.key())
+            elif watched not in self._canvases:
+                if kind == _EVENT.WindowDeactivate:
+                    self._reset()
+            elif kind in (_EVENT.Enter, _EVENT.FocusIn):
+                # Krita does not consume these, so they reach this filter even after
+                # Krita moves its own filter ahead of it.
+                self._raise_filter_later(watched)
+            elif kind in (_EVENT.WindowDeactivate, _EVENT.Hide):
                 self._reset()
+            elif kind == _EVENT.FocusOut:
+                self._stroke = None
             elif kind == _EVENT.TabletLeaveProximity and self._stroke and self._stroke.tablet:
                 self._stroke = None
-            elif kind in (_EVENT.KeyPress, _EVENT.KeyRelease) and not event.isAutoRepeat():
-                if event.key() == _KEY.Key_Space:
-                    self._space_held = kind == _EVENT.KeyPress
-                elif event.key() == _KEY.Key_Escape:
-                    self._stroke = None
             elif kind in _PRESS and self._is_primary_pointer_event(event):
                 self._begin_stroke(watched, event)
             elif kind in _RELEASE and self._stroke and self._is_primary_pointer_event(event):
@@ -169,6 +212,12 @@ class BrushUseObserver(QtCore.QObject):
         except Exception:
             self._handle_failure()
         return False
+
+    def _on_key(self, kind, key) -> None:
+        if key == _KEY.Key_Space:
+            self._space_held = kind == _EVENT.KeyPress
+        elif key == _KEY.Key_Escape:
+            self._stroke = None
 
     def _handle_failure(self) -> None:
         self._reset()
@@ -257,6 +306,14 @@ class BrushUseObserver(QtCore.QObject):
         self._stroke = None
         if stroke.view == self._foreground.active_view():
             self._history.remember(stroke.colour)
+
+
+def _remove_filter(widget: QtWidgets.QWidget, event_filter: QtCore.QObject) -> None:
+    try:
+        widget.removeEventFilter(event_filter)
+    except RuntimeError:
+        # Qt already removed the filter when it destroyed the widget.
+        pass
 
 
 def _is_canvas_widget(widget) -> bool:
