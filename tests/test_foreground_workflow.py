@@ -198,15 +198,14 @@ def painting_workspace(qtbot):
     qtbot.addWidget(main)
     canvas = KisQPainterCanvas(main)
     main.setCentralWidget(canvas)
-    tool = QtWidgets.QToolButton(main)
-    tool.setObjectName("KritaShape/KisToolBrush")
-    tool.setCheckable(True)
-    tool.setChecked(True)
+    window.freehand_selected = True
+    smoothing = SimpleNamespace(isEnabled=lambda: window.freehand_selected)
     eraser = main.addToolBar("Brush").addAction("Eraser")
     eraser.setCheckable(True)
     window.qwindow = lambda: main
     window.activeView = lambda: PaintingView(window, canvas)
-    krita.action = lambda name: eraser if name == "erase_action" else None
+    actions = {"set_no_brush_smoothing": smoothing, "erase_action": eraser}
+    krita.action = actions.get
     settings = {}
     krita.readSetting = lambda group, name, default: settings.get((group, name), default)
     krita.writeSetting = lambda group, name, value: settings.update({(group, name): value})
@@ -263,6 +262,9 @@ def test_history_recalls_painted_foregrounds_in_order(qtbot, painting_workspace)
     window.foreground = ORIGINAL
     _paint(canvas)
     window.foreground = BACKGROUND
+    window.freehand_selected = False
+    _paint(canvas)
+    window.freehand_selected = True
     _paint(canvas, QtCore.Qt.KeyboardModifier.ControlModifier)
     QtCore.QCoreApplication.sendEvent(canvas, key_event("press", "Space"))
     _paint(canvas)

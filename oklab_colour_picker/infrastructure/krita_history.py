@@ -19,7 +19,7 @@ from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidget
 
 _SETTINGS_GROUP = "OKLab Colour Selector"
 _SETTINGS_KEY = "ColourHistory"
-_FREEHAND_TOOL = "KritaShape/KisToolBrush"
+_BRUSH_SMOOTHING_ACTION = "set_no_brush_smoothing"
 _CANVAS_CLASSES = ("KisQPainterCanvas", "KisOpenGLCanvas2")
 
 _EVENT = QtCore.QEvent.Type
@@ -209,7 +209,7 @@ class BrushUseObserver(QtCore.QObject):
         if not self._is_active_canvas(main_widget, watched):
             return
         view = window.activeView()
-        if view is None or not self._can_paint(main_widget, view):
+        if view is None or not self._can_paint(view):
             return
         colour = self._foreground.read_foreground(view)
         if colour is not None:
@@ -226,9 +226,10 @@ class BrushUseObserver(QtCore.QObject):
             parent = parent.parentWidget()
         return True
 
-    def _can_paint(self, window, view) -> bool:
-        tool = window.findChild(QtWidgets.QToolButton, _FREEHAND_TOOL)
-        if tool is None or not tool.isChecked() or not tool.isEnabled():
+    def _can_paint(self, view) -> bool:
+        # Krita enables this shortcut only while the Freehand Brush tool is active.
+        smoothing = self._krita.action(_BRUSH_SMOOTHING_ACTION)
+        if smoothing is None or not smoothing.isEnabled():
             return False
         eraser = self._krita.action("erase_action")
         if eraser is not None and eraser.isChecked():
