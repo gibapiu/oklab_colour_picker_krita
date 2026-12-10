@@ -35,7 +35,8 @@ Use the picker’s upper-left menu to set:
 - **History Size** (3–32 colours, default is 12)
 - toggle **Show Colour History**.
 
-Hiding the column frees its space and pauses recording. The saved swatches and settings are restored when Krita restarts.
+Hiding the column frees its space. Colour history records only while the picker and history column are visible.
+The saved swatches and settings are restored when Krita restarts.
 
 ## Out of gamut
 

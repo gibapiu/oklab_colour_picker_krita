@@ -211,7 +211,7 @@ def painting_workspace(qtbot):
     krita.readSetting = lambda group, name, default: settings.get((group, name), default)
     krita.writeSetting = lambda group, name, value: settings.update({(group, name): value})
 
-    def open_picker():
+    def open_picker(*, visible=True):
         controller = ColourPickerController(
             KritaForegroundAdapter(krita, managed_color_factory=ManagedColour),
             scheduler=QtSingleShotScheduler(),
@@ -222,8 +222,11 @@ def painting_workspace(qtbot):
             krita_instance=krita,
         )
         dock = dock_type()
+        if not visible:
+            dock.hide()
         main.addDockWidget(QtCore.Qt.DockWidgetArea.RightDockWidgetArea, dock)
-        dock.show()
+        if visible:
+            dock.show()
         return dock.widget()
 
     main.resize(760, 470)
@@ -335,15 +338,21 @@ def test_history_size_visibility_and_swatches_survive_reopening(qtbot, painting_
     assert _history_colours(reopened) == ["#111111", *expected[:2]]
 
 
-def test_closed_picker_pauses_capture_and_resumes_on_reopen(painting_workspace):
+def test_history_only_records_while_picker_is_open(painting_workspace):
     window, canvas, _eraser, open_picker = painting_workspace
-    panel = open_picker()
+    panel = open_picker(visible=False)
+    dock = panel.parentWidget()
     _paint(canvas)
-    panel.parentWidget().close()
+    dock.show()
+    QtWidgets.QApplication.processEvents()
+    assert _history_colours(panel) == []
+
+    _paint(canvas)
+    dock.close()
     window.foreground = EXTERNAL
     _paint(canvas)
 
-    panel.parentWidget().show()
+    dock.show()
     QtWidgets.QApplication.processEvents()
     assert _history_colours(panel) == [ORIGINAL]
     _paint(canvas)
