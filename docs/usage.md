@@ -25,6 +25,19 @@ or H slider underneath.
 - **Hex field** on the swatch — type six digits, with or without `#`.
 - **Revert arrow** on the swatch jumps back to the previous colour.
 
+## Colour History
+
+The row below the L/C/H sliders keeps recent freehand brush colours, newest first.
+Click a swatch to restore it as the foreground colour.
+Use the button at the start of the row to clear the list.
+
+Use the menu at the left end of the tab bar to set:
+- **History Size** (3–32 colours, default is 12)
+- toggle **Show Colour History**.
+
+Hiding the row frees its space. Colour history records only while the picker and history row are visible.
+The saved swatches and settings are restored when Krita restarts.
+
 ## Out of gamut
 
 Intrinsic differences between colors mean that some colors do no fit into you LCH selection. If your pick sits outside the

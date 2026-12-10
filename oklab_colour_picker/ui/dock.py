@@ -7,6 +7,12 @@ from typing import Callable, Protocol, Sequence
 
 from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtWidgets
 
+from oklab_colour_picker.app.colour_history import (
+    MAX_HISTORY_SIZE,
+    MIN_HISTORY_SIZE,
+    ColourHistory,
+    ColourHistoryState,
+)
 from oklab_colour_picker.app.selector_model_cache import (
     SelectorMode,
     SelectorModelCache,
@@ -14,6 +20,7 @@ from oklab_colour_picker.app.selector_model_cache import (
 from oklab_colour_picker.domain.colour_state import ColourIntent
 from oklab_colour_picker.app.controller import ColourListener, ColourSnapshot, FallbackStrategyProvider
 from oklab_colour_picker.models import SelectorModel
+from oklab_colour_picker.ui.colour_history import ColourHistoryStrip
 from oklab_colour_picker.ui.readout import ReadoutPanel
 from oklab_colour_picker.ui.selectors.selector import SelectorWidget
 
@@ -110,6 +117,8 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self,
         controller: DockController,
         parent: QtWidgets.QWidget | None = None,
+        *,
+        history: ColourHistory | None = None,
     ) -> None:
         super().__init__(parent)
         self._controller = controller
@@ -118,6 +127,11 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._tabs = QtWidgets.QTabWidget(self)
         self._selectors: dict[SelectorMode, SelectorWidget] = {}
         self._selector_model_cache = SelectorModelCache()
+        self._history = ColourHistory() if history is None else history
+        self._history_strip = ColourHistoryStrip(self)
+        self._history_strip.recalled.connect(self._recall_history_colour)
+        self._history_strip.cleared.connect(self._history.clear)
+        self._tabs.setCornerWidget(self._build_menu(), QtCore.Qt.Corner.TopLeftCorner)
         self._readout_panel = ReadoutPanel(self)
         self._connect_editor(self._readout_panel)
         self._readout_panel.revert_requested.connect(self._controller.request_revert)
@@ -127,11 +141,13 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._controller.set_fallback_strategy_provider(
             lambda intent: self._selector_model_cache.fallback_strategy_for(self.mode, intent)
         )
-        self.setEnabled(False)
+        self._set_colour_controls_enabled(False)
+        unsubscribe_history = self._history.subscribe(self._show_history)
         listener = self._on_colour_changed
         controller.add_colour_listener(listener)
 
         def disconnect() -> None:
+            unsubscribe_history()
             controller.remove_colour_listener(listener)
             controller.set_fallback_strategy_provider(None)
 
@@ -174,7 +190,7 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
 
     def _on_colour_changed(self, snapshot: ColourSnapshot | None) -> None:
         if snapshot is None:
-            self.setEnabled(False)
+            self._set_colour_controls_enabled(False)
         else:
             self._show_snapshot(snapshot)
 
@@ -183,7 +199,14 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         self._readout_panel.show_colour(snapshot.colour, snapshot.kind, previous=snapshot.previous)
         for mode, widget in self._selectors.items():
             self._show_on_selector(widget, mode, snapshot)
-        self.setEnabled(True)
+        self._set_colour_controls_enabled(True)
+
+    def _set_colour_controls_enabled(self, enabled: bool) -> None:
+        self._tabs.tabBar().setEnabled(enabled)
+        for selector in self._selectors.values():
+            selector.setEnabled(enabled)
+        self._readout_panel.setEnabled(enabled)
+        self._history_strip.set_recall_enabled(enabled)
 
     def _show_on_selector(
         self, widget: SelectorWidget, mode: SelectorMode, snapshot: ColourSnapshot
@@ -221,6 +244,7 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
             seed = self._controller.selected_intent or DEFAULT_INTENT
         spec = _mode_spec(mode)
         widget = spec.widget_factory(self._selector_model_cache.model_for(mode, seed), self)
+        widget.setEnabled(self._tabs.tabBar().isEnabled())
         widget.setObjectName(spec.object_name)
         self._connect_editor(widget)
         self._selectors[mode] = widget
@@ -246,8 +270,46 @@ class ColourPickerDockPanel(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
-        layout.addWidget(self._tabs)
+        layout.addWidget(self._tabs, stretch=1)
         layout.addWidget(self._readout_panel)
+        layout.addWidget(self._history_strip)
+
+    def _build_menu(self) -> QtWidgets.QToolButton:
+        button = QtWidgets.QToolButton(self._tabs)
+        button.setText("☰")
+        button.setAccessibleName("Colour Picker Settings")
+        button.setToolTip("Colour Picker Settings")
+        button.setAutoRaise(True)
+        button.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QtWidgets.QMenu(button)
+        self._show_history_action = menu.addAction("Show Colour History")
+        self._show_history_action.setCheckable(True)
+        self._show_history_action.toggled.connect(self._history.set_shown)
+        menu.addAction("History Size…", self._choose_history_size)
+        button.setMenu(menu)
+        return button
+
+    def _show_history(self, state: ColourHistoryState) -> None:
+        self._history_size = state.size
+        self._history_strip.setVisible(state.shown)
+        self._history_strip.show_colours(state.colours)
+        self._show_history_action.setChecked(state.shown)
+
+    def _recall_history_colour(self, colour: Sequence[float]) -> None:
+        self._controller.sync_external_foreground()
+        self._controller.request_foreground_commit(colour)
+
+    def _choose_history_size(self) -> None:
+        size, accepted = QtWidgets.QInputDialog.getInt(
+            self,
+            "Colour History Size",
+            "Number of colours",
+            self._history_size,
+            MIN_HISTORY_SIZE,
+            MAX_HISTORY_SIZE,
+        )
+        if accepted:
+            self._history.set_size(size)
 
     def _connect_editor(self, editor: SelectorWidget | ReadoutPanel) -> None:
         editor.previewed.connect(self._controller.set_preview_colour)

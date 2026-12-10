@@ -83,6 +83,10 @@ Three small boundaries keep those differences out of the rest of the plugin:
 
 Everything downstream uses those stable interfaces and stays indifferent to which Krita and Qt versions are running.
 
+An observer checks whether Krita enables the Freehand Brush's `set_no_brush_smoothing` action through `Krita.action()` for recent colours history feature.
+With the Toolbox hidden, Freehand Brush strokes entered history and Line tool strokes were excluded in Krita 5.2.9, 5.3.1, and 6.0.0.
+The action is available regardless of the selected brush smoothing mode.
+
 ---
 
 ## 3. UX decisions
