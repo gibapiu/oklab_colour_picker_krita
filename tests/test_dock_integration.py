@@ -207,8 +207,9 @@ def test_achromatic_hue_slider_moves_hue_lightness_selector_indicator(qtbot):
 
 def test_seeded_chromatic_hue_positions_later_achromatic_hue_lightness_indicator(qtbot):
     hue = math.radians(210.0)
-    seed = color_math.oklch_to_oklab([0.5, 0.05, hue])
-    grey = color_math.oklch_to_oklab([0.5, 0.0, 0.0])
+    mid_lightness = color_math.lr_to_lightness(0.5)
+    seed = color_math.oklch_to_oklab([mid_lightness, 0.05, hue])
+    grey = color_math.oklch_to_oklab([mid_lightness, 0.0, 0.0])
     controller = FakeController(selected_colour=seed)
     panel = ColourPickerDockPanel(controller)
     qtbot.addWidget(panel)
@@ -334,7 +335,7 @@ def test_achromatic_hue_lightness_pick_carries_click_hue_to_controller(qtbot):
 def _assert_readout_matches(panel: ColourPickerDockPanel, colour) -> None:
     lightness, chroma, hue = ColourIntent.from_value(colour).selector_lch
     for name, expected, tolerance in (
-        ("Lightness", lightness, 1e-3),
+        ("Lightness", color_math.lightness_to_lr(lightness), 1e-3),
         ("Chroma", chroma, 1e-3),
         ("Hue", math.degrees(hue), 0.1),
     ):

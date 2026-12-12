@@ -108,6 +108,7 @@ flowchart LR
     style R fill:#e8a93f, color:#000000
 ```
 
+- **Lightness axes show Lr, not raw OKLab L.** Every lightness axis - the L slider and number box, the Lightness / Chroma rectangle, the Hue / Lightness disk - uses [Ottosson's reference-white estimate Lr](https://bottosson.github.io/posts/colorpicker/#intermission---a-new-lightness-estimate-for-oklab), which tracks CIELAB lightness: 0.5 is mid grey. Raw L spends too much of the axis on near-blacks. The colour itself stays plain OKLab end to end - Krita paint, history, gamut maths - and only the axis coordinates convert, in `color_math.lightness_to_lr` / `lr_to_lightness`.
 - **Indicator doesn't drift after commit.** The model is queried in OKLCh, not OKLab. Recovering OKLCh from 8-bit paint drifts by ~0.001 - enough to lose the indicator after every commit. Asking in coordinates makes the answer exact.
 
 ---

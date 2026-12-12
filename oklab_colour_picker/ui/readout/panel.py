@@ -35,6 +35,9 @@ class ReadoutPanel(QtWidgets.QWidget):
     ) -> None:
         super().__init__(parent)
         self._editing = False
+        # Keep OKLab lightness at full precision across readout edits.
+        self._lightness = 0.5
+        self._preview_lightness: float | None = None
         self._presenter = ReadoutPresenter()
         self._track_presenter = AxisTrackPresenter()
         self._pending_track_lch: tuple[float, float, float] | None = None
@@ -64,7 +67,7 @@ class ReadoutPanel(QtWidgets.QWidget):
             row.editCancelled.connect(self._cancel_edit)
 
         self._build_layout()
-        neutral = (0.5, 0.0, 0.0)
+        neutral = (self._lightness, 0.0, 0.0)
         srgb8 = tuple(int(value) for value in color_math.oklab_to_srgb8(neutral))
         self._apply_display(ReadoutDisplay(neutral, srgb8, False, None), sync_axes=True)
 
@@ -96,7 +99,7 @@ class ReadoutPanel(QtWidgets.QWidget):
         display = self._presenter.present(
             colour,
             previous=previous,
-            selector_lch=self._rows.current_lch() if self._editing else None,
+            selector_lch=self._current_lch() if self._editing else None,
         )
         self._apply_display(
             display, sync_axes=not self._editing, coalesce_tracks=kind is ChangeKind.PREVIEW
@@ -106,6 +109,8 @@ class ReadoutPanel(QtWidgets.QWidget):
         self, display: ReadoutDisplay, *, sync_axes: bool, coalesce_tracks: bool = False
     ) -> None:
         if sync_axes:
+            self._lightness = display.selector_lch[0]
+            self._preview_lightness = None
             self._rows.set_lch(*display.selector_lch)
         self._swatch.set_srgb8(display.srgb8)
         self._swatch.set_oog_visible(display.out_of_gamut)
@@ -134,7 +139,11 @@ class ReadoutPanel(QtWidgets.QWidget):
     def resizeEvent(self, event: QtGui.QResizeEvent) -> None:  # type: ignore[override]
         super().resizeEvent(event)
         if self._pending_track_lch is None:
-            self._refresh_tracks(self._rows.current_lch())
+            self._refresh_tracks(self._current_lch())
+
+    def _current_lch(self) -> tuple[float, float, float]:
+        lightness = self._lightness if self._preview_lightness is None else self._preview_lightness
+        return lightness, self._row_c.value(), self.hue_intent
 
     def _emit_from_lch(
         self,
@@ -150,16 +159,16 @@ class ReadoutPanel(QtWidgets.QWidget):
         self._begin_edit()
         self.previewed.emit(intent)
 
-    def _on_l_changed(self, value: float, committed: bool) -> None:
-        _, c, h = self._rows.current_lch()
-        self._emit_from_lch(value, c, h, committed)
+    def _on_l_changed(self, lr: float, committed: bool) -> None:
+        self._preview_lightness = color_math.lr_to_lightness(lr)
+        self._emit_from_lch(*self._current_lch(), committed=committed)
 
     def _on_c_changed(self, value: float, committed: bool) -> None:
-        l, _, h = self._rows.current_lch()
+        l, _, h = self._current_lch()
         self._emit_from_lch(l, value, h, committed)
 
     def _on_h_changed(self, value_degrees: float, committed: bool) -> None:
-        l, c, _ = self._rows.current_lch()
+        l, c, _ = self._current_lch()
         self._emit_from_lch(l, c, math.radians(value_degrees) % math.tau, committed)
 
     def _on_hex_committed(self, text: str) -> None:
@@ -177,8 +186,11 @@ class ReadoutPanel(QtWidgets.QWidget):
     def _cancel_edit(self) -> None:
         if self._editing:
             self._editing = False
+            self._preview_lightness = None
             self.edit_cancelled.emit()
 
     def _finish_user_commit(self, intent: ColourIntent) -> None:
         self._editing = False
+        self._lightness = intent.selector_lch[0]
+        self._preview_lightness = None
         self.committed.emit(intent)

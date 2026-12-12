@@ -38,8 +38,8 @@ _hue_cusp_table_cache: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 class HueLightnessSliceModel(SelectorModel):
     """Hue/lightness selector at a fixed OKLCh chroma.
 
-    Hue is the polar angle and OKLab lightness is inverse radius:
-    the centre is white-lightness (L=1) and the rim is black (L=0).
+    Hue is the polar angle and reference-white lightness Lr is inverse radius:
+    the centre is white (Lr=1) and the rim is black (Lr=0).
     Pixels whose fixed chroma exceeds the per-(L, hue) sRGB gamut leaf are not selectable.
     """
 
@@ -58,7 +58,7 @@ class HueLightnessSliceModel(SelectorModel):
         if geometry is None:
             return None
         normalized_radius, hue, _, _ = geometry
-        lightness = 1.0 - normalized_radius
+        lightness = _lightness_at_radius(normalized_radius)
         max_chroma = color_math.max_chroma_for_lh(lightness, hue)
         if self.chroma > max_chroma + CHROMA_EPSILON:
             return None
@@ -76,7 +76,7 @@ class HueLightnessSliceModel(SelectorModel):
             return empty_color_grid(x), np.zeros_like(np.asarray(x), dtype=bool)
 
         normalized_radius, hue, circle_valid = geometry
-        lightness = 1.0 - normalized_radius
+        lightness = _lightness_at_radius(normalized_radius)
         oklch = np.stack(
             (
                 lightness,
@@ -110,7 +110,7 @@ class HueLightnessSliceModel(SelectorModel):
         lightness, hue = snapped
         return SelectorSelection(
             (float(lightness), float(self.chroma), float(hue)),
-            position_from_circle(1.0 - lightness, hue, size),
+            position_from_circle(_radius_for_lightness(lightness), hue, size),
         )
 
     def project_onto_slice(self, lch: OKLCh) -> OKLCh | None:
@@ -143,7 +143,7 @@ class HueLightnessSliceModel(SelectorModel):
             return None
         lightness = float(np.clip(lightness, 0.0, 1.0))
         hue = self._positioning_hue_for_colour_chroma(chroma, hue)
-        return position_from_circle(1.0 - lightness, hue, (width, height))
+        return position_from_circle(_radius_for_lightness(lightness), hue, (width, height))
 
     def _positioning_hue_for_colour_chroma(self, chroma: float, hue: float) -> float:
         if (
@@ -166,11 +166,19 @@ class HueLightnessSliceModel(SelectorModel):
         lightness = _snap_lightness_to_gamut(
             self.chroma,
             hue,
-            1.0 - normalized_radius,
+            _lightness_at_radius(normalized_radius),
         )
         if lightness is None:
             return None
         return lightness, hue
+
+
+def _lightness_at_radius(normalized_radius):
+    return color_math.lr_to_lightness(1.0 - normalized_radius)
+
+
+def _radius_for_lightness(lightness: float) -> float:
+    return 1.0 - color_math.lightness_to_lr(lightness)
 
 
 def _snap_lightness_to_gamut(chroma: float, hue: float, desired_lightness: float) -> float | None:

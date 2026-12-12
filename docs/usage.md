@@ -14,20 +14,23 @@ Each tab fixes one OKLCh axis and lets you pick the other two on a 2D slice:
 - **Lightness / Chroma** &mdash; pick lightness and saturation at a fixed hue.
   Closer to a regular color picker, but allows you to see the limits of each hue.
 
-The axis the tab keeps fixed is the one you control with the matching L, C,
+The axis the tab keeps fixed is the one you control with the matching Lr, C,
 or H slider underneath.
+
+The **Lr slider and number box**, the radius of the **Hue / Lightness** disk, and the vertical axis of the **Lightness / Chroma** rectangle all use **reference-white lightness (Lr)**.
+The scale runs from 0 for black to 1 for white. At zero chroma, 0.5 gives a mid-grey.
 
 ## Controls
 
 - **Drag** inside the selector to preview live, **release** to commit.
-- **L, C, H gradient sliders** for direct OKLCH adjustment.
+- **Lr, C, H gradient sliders** for lightness, chroma, and hue.
 - **Number boxes** for precise values.
 - **Hex field** on the swatch — type six digits, with or without `#`.
 - **Revert arrow** on the swatch jumps back to the previous colour.
 
 ## Colour History
 
-The row below the L/C/H sliders keeps recent freehand brush colours, newest first.
+The row below the Lr/C/H sliders keeps recent freehand brush colours, newest first.
 Click a swatch to restore it as the foreground colour.
 Use the button at the start of the row to clear the list.
 

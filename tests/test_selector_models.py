@@ -194,9 +194,31 @@ def test_lightness_chroma_slice_maps_x_to_absolute_chroma():
 
     actual = model.selection_at_position((25.0, 25.0), (101.0, 101.0))
 
-    lightness = 0.75
+    lightness = color_math.lr_to_lightness(0.75)
     chroma = 0.25 * color_math.SRGB_MAX_CHROMA
     assert actual.lch == pytest.approx((lightness, chroma, 1.25))
+
+
+def test_lightness_chroma_slice_batch_lookup_accepts_scalar_coordinates():
+    model = LightnessChromaSliceModel(hue=0.0)
+    size = (101, 101)
+
+    colour, valid = model.colors_at_positions(0, 50, size)
+
+    assert colour.shape == (3,)
+    assert np.shape(valid) == ()
+    assert valid
+    selection = model.selection_at_position((0, 50), size)
+    np.testing.assert_allclose(colour, selection.paint_oklab)
+
+
+def test_lightness_chroma_slice_clamps_batch_rows_outside_the_picker():
+    model = LightnessChromaSliceModel(hue=0.0)
+
+    colours, valid = model.colors_at_positions(0, [-1, 50, 103], (101, 101))
+
+    np.testing.assert_array_equal(valid, [False, True, False])
+    np.testing.assert_allclose(colours[[0, 2]], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
 
 
 def test_lightness_chroma_slice_rejects_position_outside_per_hue_gamut():
@@ -212,9 +234,10 @@ def test_lightness_chroma_slice_snap_clamps_to_gamut_leaf():
 
     assert snapped is not None
     lightness, chroma, hue = snapped.lch
-    np.testing.assert_allclose(lightness, 0.5, atol=1e-12)
+    mid_lightness = color_math.lr_to_lightness(0.5)
+    np.testing.assert_allclose(lightness, mid_lightness, atol=1e-12)
     np.testing.assert_allclose(hue, 0.0, atol=1e-12)
-    np.testing.assert_allclose(chroma, color_math.max_chroma_for_lh(0.5, 0.0), atol=1e-9)
+    np.testing.assert_allclose(chroma, color_math.max_chroma_for_lh(mid_lightness, 0.0), atol=1e-9)
 
 
 def test_lightness_chroma_slice_snap_projects_outside_rect_to_edge():
@@ -275,7 +298,7 @@ def test_lightness_chroma_slice_has_no_position_for_colour_outside_slice(lch):
 
 def test_lightness_chroma_slice_accepts_near_neutral_round_trip_without_hue_sensitivity():
     model = LightnessChromaSliceModel(hue=1.75)
-    color = color_math.oklch_to_oklab([0.5, 1e-12, model.hue])
+    color = color_math.oklch_to_oklab([color_math.lr_to_lightness(0.5), 1e-12, model.hue])
 
     np.testing.assert_allclose(model.position_for_intent(color_math.oklab_to_oklch(color), (101.0, 101.0)), (0.0, 50.0), atol=1e-9)
 
@@ -286,7 +309,20 @@ def test_hue_lightness_slice_maps_angle_to_hue_and_radius_to_lightness():
 
     actual = model.selection_at_position((50.0, 25.0), (101.0, 101.0))
 
-    assert actual.lch == pytest.approx((0.5, chroma, math.pi / 2.0))
+    assert actual.lch == pytest.approx((color_math.lr_to_lightness(0.5), chroma, math.pi / 2.0))
+
+
+@pytest.mark.parametrize(
+    ("model", "position"),
+    [
+        pytest.param(LightnessChromaSliceModel(hue=0.0), (0.0, 50.0), id="lightness-chroma"),
+        pytest.param(HueLightnessSliceModel(chroma=0.0), (75.0, 50.0), id="hue-lightness"),
+    ],
+)
+def test_lightness_axis_midpoint_picks_perceptual_mid_grey(model, position):
+    selection = model.selection_at_position(position, (101.0, 101.0))
+
+    assert tuple(color_math.oklab_to_srgb8(selection.paint_oklab)) == (119, 119, 119)
 
 
 def test_hue_lightness_slice_maps_center_to_white_and_rim_to_black():
@@ -302,8 +338,9 @@ def test_hue_lightness_slice_selection_keeps_achromatic_click_hue():
     selection = model.selection_at_position((50.0, 20.0), (101.0, 101.0))
 
     assert selection is not None
-    assert selection.lch == pytest.approx((0.4, 0.0, math.pi / 2.0))
-    np.testing.assert_allclose(selection.paint_oklab, [0.4, 0.0, 0.0], atol=1e-12)
+    lightness = color_math.lr_to_lightness(0.4)
+    assert selection.lch == pytest.approx((lightness, 0.0, math.pi / 2.0))
+    np.testing.assert_allclose(selection.paint_oklab, [lightness, 0.0, 0.0], atol=1e-12)
 
 
 def test_hue_lightness_slice_rejects_position_outside_per_lightness_hue_gamut():
@@ -347,7 +384,7 @@ def test_hue_lightness_slice_accepts_normalized_achromatic_colour():
 def test_hue_lightness_slice_achromatic_indicator_can_use_explicit_hue(hue_offset):
     hue = math.radians(210.0)
     model = HueLightnessSliceModel(chroma=0.0, achromatic_indicator_hue=hue + hue_offset)
-    colour = color_math.oklch_to_oklab([0.5, 0.0, 0.0])
+    colour = color_math.oklch_to_oklab([color_math.lr_to_lightness(0.5), 0.0, 0.0])
 
     assert model.position_for_intent(color_math.oklab_to_oklch(colour), (121.0, 121.0)) == pytest.approx(
         (
@@ -397,7 +434,8 @@ def test_lightness_slice_geometric_position_anchors_out_of_gamut_chroma():
 
 def test_lightness_chroma_slice_geometric_position_anchors_out_of_gamut_chroma():
     model = LightnessChromaSliceModel(hue=0.0)
-    lch = color_math.oklab_to_oklch(color_math.oklch_to_oklab([0.5, color_math.SRGB_MAX_CHROMA, 0.0]))
+    mid_lightness = color_math.lr_to_lightness(0.5)
+    lch = color_math.oklab_to_oklch(color_math.oklch_to_oklab([mid_lightness, color_math.SRGB_MAX_CHROMA, 0.0]))
     full_chroma_mid_lightness = (100.0, 50.0)
 
     assert model.position_for_intent(lch, (101.0, 101.0)) is None

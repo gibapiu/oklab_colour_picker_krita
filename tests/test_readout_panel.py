@@ -82,11 +82,49 @@ def _commit_text(qtbot, editor, text):
 def test_readout_panel_displays_lightness_chroma_and_hue(qtbot):
     panel = _panel()
     qtbot.addWidget(panel)
-    _show(panel, ColourIntent.from_lch(0.62, 0.11, math.radians(245)), ChangeKind.COMMIT)
+    _show(panel, ColourIntent.from_lch(color_math.lr_to_lightness(0.62), 0.11, math.radians(245)), ChangeKind.COMMIT)
 
     assert _number(panel, "Lightness").value() == pytest.approx(0.62)
     assert _number(panel, "Chroma").value() == pytest.approx(0.11)
     assert _number(panel, "Hue").value() == pytest.approx(245.0)
+
+
+def test_readout_lightness_half_is_perceptual_mid_grey(qtbot):
+    panel = _panel()
+    qtbot.addWidget(panel)
+    panel.resize(320, 200)
+    panel.show()
+    _show(panel, color_math.srgb_to_oklab(np.array([119, 119, 119]) / 255.0), ChangeKind.COMMIT)
+    assert _number(panel, "Lightness").value() == pytest.approx(0.5)
+
+    _show(panel, ColourIntent.from_lch(0.2, 0.0, 0.0), ChangeKind.COMMIT)
+    with qtbot.waitSignal(panel.committed) as commit:
+        _commit_text(qtbot, _number(panel, "Lightness"), "0.5")
+
+    assert _srgb8(_paint_oklab(commit.args[0])) == (119, 119, 119)
+
+
+@pytest.mark.parametrize(
+    ("axis", "text", "expected_chroma", "expected_hue"),
+    [("Hue", "300", 0.1, 300), ("Chroma", "0.12", 0.12, 290)],
+)
+def test_readout_hue_and_chroma_edits_preserve_lightness(
+    qtbot, axis, text, expected_chroma, expected_hue
+):
+    panel = _panel()
+    qtbot.addWidget(panel)
+    panel.show()
+    original = ColourIntent.from_lch(0.5, 0.1, math.radians(290))
+    _show(panel, original, ChangeKind.COMMIT)
+
+    with qtbot.waitSignals([panel.previewed, panel.committed], order="strict") as signals:
+        _commit_text(qtbot, _number(panel, axis), text)
+
+    for signal in signals.all_signals_and_args:
+        intent = signal.args[0]
+        assert intent.lightness == original.lightness
+        assert intent.chroma == pytest.approx(expected_chroma)
+        assert intent.hue == pytest.approx(math.radians(expected_hue))
 
 
 def test_readout_panel_preserves_hue_intent_at_zero_chroma(qtbot):
@@ -202,7 +240,7 @@ def test_readout_slider_click_jumps_to_clicked_position(qtbot):
     assert previews
     assert commits
     lightness, _, _ = color_math.oklab_to_oklch(commits[-1])
-    assert lightness == pytest.approx(0.75, abs=0.02)
+    assert color_math.lightness_to_lr(lightness) == pytest.approx(0.75, abs=0.02)
 
 
 def test_readout_slider_drag_previews_and_commits_release_position(qtbot):
@@ -230,10 +268,10 @@ def test_readout_slider_drag_previews_and_commits_release_position(qtbot):
 
     assert len(previews) >= 2
     assert len(commits) == 1
-    preview_lightness = [float(color_math.oklab_to_oklch(colour)[0]) for colour in previews]
-    assert any(value == pytest.approx(0.50, abs=0.02) for value in preview_lightness)
+    preview_lr = [color_math.lightness_to_lr(color_math.oklab_to_oklch(colour)[0]) for colour in previews]
+    assert any(value == pytest.approx(0.50, abs=0.02) for value in preview_lr)
     committed_lightness, _, _ = color_math.oklab_to_oklch(commits[0])
-    assert committed_lightness == pytest.approx(0.75, abs=0.02)
+    assert color_math.lightness_to_lr(committed_lightness) == pytest.approx(0.75, abs=0.02)
 
 
 def test_readout_panel_hex_field_reflects_current_colour(qtbot):

@@ -13,6 +13,10 @@ ACHROMATIC_CHROMA_EPSILON = 1e-7
 MAX_SATURATION_HALLEY_ITERATIONS = 3
 GAMUT_INTERSECTION_HALLEY_ITERATIONS = 3
 
+_LR_K1 = 0.206
+_LR_K2 = 0.03
+_LR_K3 = (1.0 + _LR_K1) / (1.0 + _LR_K2)
+
 _LINEAR_SRGB_TO_LMS = np.array(
     [
         [0.4122214708, 0.5363325363, 0.0514459929],
@@ -130,6 +134,22 @@ def oklch_to_oklab(oklch):
     chroma = oklch[..., 1]
     hue = oklch[..., 2]
     return np.stack((lightness, chroma * np.cos(hue), chroma * np.sin(hue)), axis=-1)
+
+
+def lightness_to_lr(lightness):
+    """Return Ottosson's reference-white lightness estimate Lr for OKLab lightness."""
+
+    lightness = np.asarray(lightness, dtype=float)
+    shifted = _LR_K3 * lightness - _LR_K1
+    lr = 0.5 * (shifted + np.sqrt(shifted * shifted + 4.0 * _LR_K2 * _LR_K3 * lightness))
+    return _scalar_if_scalar(lr)
+
+
+def lr_to_lightness(lr):
+    """Return OKLab lightness for a reference-white lightness estimate Lr."""
+
+    lr = np.asarray(lr, dtype=float)
+    return _scalar_if_scalar(lr * (lr + _LR_K1) / (_LR_K3 * (lr + _LR_K2)))
 
 
 def is_achromatic_chroma(chroma: float) -> bool:

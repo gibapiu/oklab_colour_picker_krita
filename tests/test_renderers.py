@@ -127,10 +127,11 @@ def test_vivid_blue_gap_is_selectable_but_hatched_on_chroma_track():
     hue = math.radians(264.0629)
     model = LightnessChromaSliceModel(hue=hue)
     size = (326, 101)
-    x, y = 290, 55
+    x, y = 290, 63
     rgba = render_rgba(model, size)
+    lightness, _, _ = model.selection_at_position((x, y), size).lch
     track = renderers.render_axis_track(
-        renderers.AXIS_C, (0.45, hue), color_math.SRGB_MAX_CHROMA, (size[0], 12)
+        renderers.AXIS_C, (lightness, hue), color_math.SRGB_MAX_CHROMA, (size[0], 12)
     )
 
     assert rgba[y, x, 3] == 255
@@ -151,7 +152,7 @@ def test_lightness_chroma_mask_solves_boundary_once_per_row(monkeypatch):
     model = LightnessChromaSliceModel(hue=math.radians(264.0629))
     model.colors_at_positions(x, y, (width, height))
 
-    np.testing.assert_allclose(sorted(solved_lightness), np.linspace(0, 1, height))
+    np.testing.assert_allclose(sorted(solved_lightness), color_math.lr_to_lightness(np.linspace(0, 1, height)))
 
 
 def test_hue_lightness_slice_renderer_alpha_marks_fixed_chroma_gamut():
