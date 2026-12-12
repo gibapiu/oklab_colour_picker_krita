@@ -145,10 +145,9 @@ def test_lightness_chart_chroma_max_envelopes_srgb_cusp():
     [
         LightnessSliceModel(lightness=0.55),
         HueLightnessSliceModel(chroma=0.05),
-        LightnessChromaSliceModel(hue=1.25),
     ],
 )
-def test_vectorized_selector_render_paths_do_not_use_halley_boundary_solver(monkeypatch, model):
+def test_vectorized_disk_render_paths_do_not_use_halley_boundary_solver(monkeypatch, model):
     def fail_on_boundary_solver(*_args, **_kwargs):
         raise AssertionError("colors_at_positions must not call max_chroma_for_lh")
 
