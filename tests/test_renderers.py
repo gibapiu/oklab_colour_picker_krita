@@ -68,14 +68,14 @@ def test_renderer_pixels_match_model_at_probe_points(model, size, probes):
     rgba = render_rgba(model, size)
 
     for x, y in probes:
-        model_color = model.color_at_position((x, y), size)
-        if model_color is None:
+        selection = model.selection_at_position((x, y), size)
+        if selection is None:
             if 0 <= x < size[0] and 0 <= y < size[1]:
                 assert rgba[y, x, 3] == 0
             continue
 
         assert rgba[y, x, 3] == 255
-        np.testing.assert_array_equal(rgba[y, x, :3], _quantize8(model_color))
+        np.testing.assert_array_equal(rgba[y, x, :3], _quantize8(selection.paint_oklab))
 
 
 @pytest.mark.parametrize("size", [(64, 64), (200, 120)])
@@ -86,7 +86,9 @@ def test_lightness_renderer_preserves_coordinate_semantics_across_sizes(size):
     x, y = round(position[0]), round(position[1])
 
     assert rgba[y, x, 3] == 255
-    np.testing.assert_array_equal(rgba[y, x, :3], _quantize8(model.color_at_position((x, y), size)))
+    selection = model.selection_at_position((x, y), size)
+    assert selection is not None
+    np.testing.assert_array_equal(rgba[y, x, :3], _quantize8(selection.paint_oklab))
 
 
 def test_lightness_chroma_slice_renderer_alpha_marks_per_hue_gamut():

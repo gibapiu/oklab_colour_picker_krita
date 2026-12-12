@@ -135,7 +135,7 @@ def test_real_controller_normalized_commit_echo_keeps_emitter_pinned(qtbot):
     active = panel.active_selector
     active.resize(120, 80)
     click = QtCore.QPoint(20, 10)
-    expected = active.model.color_at_position((click.x(), click.y()), (120, 80))
+    expected = active.model.selection_at_position((click.x(), click.y()), (120, 80))
     assert expected is not None
 
     send_mouse(active, "press", click)

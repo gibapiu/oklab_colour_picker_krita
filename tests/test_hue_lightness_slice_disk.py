@@ -35,10 +35,10 @@ def test_disk_widget_picks_through_lightness_overlay(qtbot):
     send_mouse(widget, "press", pos)
     send_mouse(widget, "release", pos)
 
-    expected = widget.model.color_at_position((pos.x(), pos.y()), (widget.width(), widget.height()))
-    assert expected is not None
+    selection = widget.model.selection_at_position((pos.x(), pos.y()), (widget.width(), widget.height()))
+    assert selection is not None
     assert len(commits) == 1
-    np.testing.assert_allclose(commits[0], expected)
+    np.testing.assert_allclose(commits[0], selection.paint_oklab)
 
 
 def test_disk_widget_renders_lightness_guide_rings_on_top_of_base(qtbot):

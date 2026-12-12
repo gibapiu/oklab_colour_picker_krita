@@ -14,7 +14,7 @@ path is cached per (lightness, width, height) since rebuilding it requires
 the Halley-iterated gamut math at each sampled hue.
 
 Drag picks also snap to the gamut leaf or disk rim: when the cursor leaves the
-leaf during a drag, ``LightnessSliceModel.snapped_color_at_position`` clamps to
+leaf during a drag, ``LightnessSliceModel.snapped_selector_selection_at_position`` clamps to
 the nearest in-gamut chroma at the cursor's hue so the preview stays
 continuous along the boundary.
 """

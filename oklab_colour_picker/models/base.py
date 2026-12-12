@@ -31,14 +31,8 @@ class SelectorModel(ABC):
     """Pure coordinate contract shared by selector widgets and renderers.
 
     Position queries take canonical OKLCh ``(lightness, chroma, hue)`` - the UI's source of truth.
-    OKLab is reserved for``color_at_position`` outputs and the renderer pixel grid.
-
-    Querying with OKLCh removes the lossy ``oklab_to_oklch`` recovery that broke under Krita 8-bit normalisation.
+    Selections expose OKLab paint colours through ``paint_oklab``.
     """
-
-    @abstractmethod
-    def color_at_position(self, position: Sequence[float], size: Sequence[float]) -> np.ndarray | None:
-        """Return the selectable OKLab colour at ``position`` or ``None``."""
 
     @abstractmethod
     def selection_at_position(
@@ -70,16 +64,6 @@ class SelectorModel(ABC):
         """Project an out-of-gamut ``lch`` onto this slice's in-gamut leaf."""
 
         return None
-
-    def snapped_color_at_position(
-        self, position: Sequence[float], size: Sequence[float]
-    ) -> np.ndarray | None:
-        """Return a drag-continuity snap colour or ``None`` for strict models."""
-
-        selection = self.snapped_selector_selection_at_position(position, size)
-        if selection is None:
-            return None
-        return selection.paint_oklab
 
     def snapped_selector_selection_at_position(
         self, position: Sequence[float], size: Sequence[float]
