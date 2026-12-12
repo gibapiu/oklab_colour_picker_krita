@@ -67,7 +67,7 @@ def test_slice_projection_lands_out_of_gamut_colour_on_the_slice_leaf():
 
 def test_vivid_blue_slice_pick_shows_gamut_warning_with_clipped_swatch():
     model = LightnessChromaSliceModel(hue=math.radians(264.0629))
-    selection = model.selection_at_position((290, 55), (326, 101))
+    selection = model.selection_at_position((290, 63), (326, 101))
     intent = ColourIntent.from_lch(*selection.lch)
     present = ColourPresenter(SliceProjectionFallbackStrategy(model)).present(intent)
     readout = ReadoutPresenter().present(present, previous=None)

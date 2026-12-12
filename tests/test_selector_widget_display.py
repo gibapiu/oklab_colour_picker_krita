@@ -68,16 +68,17 @@ def test_widget_keeps_intent_lch_and_paint_colour_together(qtbot):
     widget.resize(121, 121)
     qtbot.addWidget(widget)
 
+    lightness = color_math.lr_to_lightness(0.5)
     widget.set_selected_colour(
-        presented_colour(ColourIntent.from_lch(0.5, 0.0, hue))
+        presented_colour(ColourIntent.from_lch(lightness, 0.0, hue))
     )
     selected = widget.selected_colour
     assert selected is not None
     selected[:] = 0.0
 
     assert widget.colour is not None
-    assert widget.colour.selector_lch == pytest.approx((0.5, 0.0, hue))
-    np.testing.assert_allclose(widget.selected_colour, [0.5, 0.0, 0.0], atol=1e-12)
+    assert widget.colour.selector_lch == pytest.approx((lightness, 0.0, hue))
+    np.testing.assert_allclose(widget.selected_colour, [lightness, 0.0, 0.0], atol=1e-12)
     assert widget.indicator_position() == pytest.approx(
         (
             60.0 + 30.0 * math.cos(hue),

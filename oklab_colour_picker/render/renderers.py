@@ -110,7 +110,7 @@ def render_axis_track(
 def _swept_values(axis: str, width: int, chroma_max: float) -> np.ndarray:
     fraction = np.linspace(0.0, 1.0, width)
     if axis == AXIS_L:
-        return fraction
+        return color_math.lr_to_lightness(fraction)
     if axis == AXIS_C:
         return fraction * float(chroma_max)
     if axis == AXIS_H:

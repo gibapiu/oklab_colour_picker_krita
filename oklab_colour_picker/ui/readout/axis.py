@@ -41,6 +41,8 @@ class GradientSlider(QtWidgets.QSlider):
         self._fallback_colour: QtGui.QColor | None = None
         self._pressed_handle = False
         self._moved_since_press = False
+        self._press_x = 0
+        self._press_value = 0
 
     def set_track(self, rgba: np.ndarray) -> None:
         self._track_buffer = rgba
@@ -115,6 +117,8 @@ class GradientSlider(QtWidgets.QSlider):
         self.setSliderDown(True)
         self._pressed_handle = self._handle_rect().contains(point)
         self._moved_since_press = False
+        self._press_x = point.x()
+        self._press_value = self.value()
         if not self._pressed_handle:
             self.setValue(self._value_at_x(point.x()))
         event.accept()
@@ -124,7 +128,7 @@ class GradientSlider(QtWidgets.QSlider):
             super().mouseMoveEvent(event)
             return
         self._moved_since_press = True
-        self.setValue(self._value_at_x(event_pos(event).x()))
+        self.setValue(self._drag_value_at_x(event_pos(event).x()))
         event.accept()
 
     def mouseReleaseEvent(self, event: QtGui.QMouseEvent) -> None:  # type: ignore[override]
@@ -132,11 +136,19 @@ class GradientSlider(QtWidgets.QSlider):
             super().mouseReleaseEvent(event)
             return
         if not (self._pressed_handle and not self._moved_since_press):
-            self.setValue(self._value_at_x(event_pos(event).x()))
+            self.setValue(self._drag_value_at_x(event_pos(event).x()))
         self.setSliderDown(False)
         self._pressed_handle = False
         self._moved_since_press = False
         event.accept()
+
+    def _drag_value_at_x(self, x: int) -> int:
+        if not self._pressed_handle:
+            return self._value_at_x(x)
+        span = max(1, self.track_rect().width() - 1)
+        direction = -1 if self._upside_down() else 1
+        offset = round(direction * (x - self._press_x) * (self.maximum() - self.minimum()) / span)
+        return min(self.maximum(), max(self.minimum(), self._press_value + offset))
 
     def _value_at_x(self, x: int) -> int:
         track_rect = self.track_rect()
@@ -187,7 +199,7 @@ class AxisRow(QtWidgets.QWidget):
         self._edit_start_slider_value: int | None = None
 
         label_widget = QtWidgets.QLabel(label, self)
-        label_widget.setFixedWidth(14)
+        label_widget.setFixedWidth(max(14, label_widget.fontMetrics().horizontalAdvance("Lr")))
         label_widget.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
 
         self.slider = GradientSlider(self)
@@ -314,7 +326,7 @@ class ReadoutAxisRows:
     @classmethod
     def create(cls, parent: QtWidgets.QWidget) -> "ReadoutAxisRows":
         return cls(
-            AxisRow("L", 0.0, 1.0, STEP_L, 3, parent),
+            AxisRow("Lr", 0.0, 1.0, STEP_L, 3, parent),
             AxisRow("C", 0.0, color_math.SRGB_MAX_CHROMA, STEP_C, 3, parent),
             AxisRow("H", 0.0, 360.0, STEP_H, 1, parent),
         )
@@ -323,16 +335,11 @@ class ReadoutAxisRows:
         return (self.lightness, self.chroma, self.hue)
 
     def set_lch(self, lightness: float, chroma: float, hue_rad: float) -> None:
-        self.lightness.set_value(lightness)
+        """Show OKLCh with lightness as reference-white Lr."""
+
+        self.lightness.set_value(color_math.lightness_to_lr(lightness))
         self.chroma.set_value(chroma)
         self.hue.set_value(math.degrees(hue_rad))
-
-    def current_lch(self) -> tuple[float, float, float]:
-        return (
-            self.lightness.value(),
-            self.chroma.value(),
-            math.radians(self.hue.value()) % math.tau,
-        )
 
     def set_handle_fallback(self, srgb8: tuple[int, int, int]) -> None:
         colour = qcolor_from_srgb8(srgb8)

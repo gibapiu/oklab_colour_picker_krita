@@ -34,6 +34,7 @@ HUE_EPSILON = 1e-9
 class LightnessChromaSliceModel(SelectorModel):
     """Lightness/chroma selector at a fixed OKLab hue.
 
+    The y axis spans reference-white lightness Lr in ``[0, 1]``, top to bottom from white to black.
     The x axis spans absolute OKLCh chroma in ``[0, color_math.SRGB_MAX_CHROMA]``,
     so the selectable region traces the per-hue sRGB gamut leaf rather than filling the whole rectangle.
     """
@@ -51,7 +52,7 @@ class LightnessChromaSliceModel(SelectorModel):
         if bounds is None:
             return None
         x, y, width, height = bounds
-        lightness = 1.0 - y / (height - 1.0)
+        lightness = _lightness_at_row(y, height)
         chroma = (x / (width - 1.0)) * color_math.SRGB_MAX_CHROMA
         max_chroma = color_math.max_chroma_for_lh(lightness, self.hue)
         if chroma > max_chroma + CHROMA_EPSILON:
@@ -70,7 +71,7 @@ class LightnessChromaSliceModel(SelectorModel):
             return empty_color_grid(x), np.zeros_like(np.asarray(x), dtype=bool)
 
         x, y, width, height, in_bounds = bounds
-        lightness = 1.0 - y / (height - 1.0)
+        lightness = np.asarray(_lightness_at_row(np.clip(y, 0.0, height - 1.0), height))
         chroma = (x / (width - 1.0)) * color_math.SRGB_MAX_CHROMA
         oklch = np.stack(
             (
@@ -116,7 +117,7 @@ class LightnessChromaSliceModel(SelectorModel):
         if geometry is None:
             return None
         x, y, width, height = geometry
-        lightness = 1.0 - y / (height - 1.0)
+        lightness = _lightness_at_row(y, height)
         desired_chroma = (x / (width - 1.0)) * color_math.SRGB_MAX_CHROMA
         max_chroma = float(color_math.max_chroma_for_lh(lightness, self.hue))
         chroma = max(0.0, min(desired_chroma, max_chroma))
@@ -146,8 +147,16 @@ class LightnessChromaSliceModel(SelectorModel):
         chroma_fraction = float(np.clip(max(0.0, chroma) / color_math.SRGB_MAX_CHROMA, 0.0, 1.0))
         return (
             float(chroma_fraction * (width - 1.0)),
-            float((1.0 - lightness) * (height - 1.0)),
+            float(_row_for_lightness(lightness, height)),
         )
+
+
+def _lightness_at_row(y, height: float):
+    return color_math.lr_to_lightness(1.0 - y / (height - 1.0))
+
+
+def _row_for_lightness(lightness: float, height: float) -> float:
+    return (1.0 - color_math.lightness_to_lr(lightness)) * (height - 1.0)
 
 
 def _on_hue_slice(chroma: float, hue: float, slice_hue: float) -> bool:
