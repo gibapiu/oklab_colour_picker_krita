@@ -205,9 +205,10 @@ def test_find_gamut_intersection_upper_half_matches_slow_oracle(hue, l0, l1, c1)
     assert actual == pytest.approx(expected, abs=1e-6)
 
 
-def test_find_gamut_intersection_requires_positive_chroma_ray():
+@pytest.mark.parametrize("chroma", [0.0, -0.1])
+def test_find_gamut_intersection_requires_positive_chroma_ray(chroma):
     with pytest.raises(ValueError, match="c1 must be greater than zero"):
-        color_math.find_gamut_intersection(1.0, 0.0, 0.5, 0.0, 0.5)
+        color_math.find_gamut_intersection(1.0, 0.0, 0.5, chroma, 0.5)
 
 
 @pytest.mark.parametrize(

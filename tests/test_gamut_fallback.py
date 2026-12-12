@@ -78,15 +78,10 @@ def test_vivid_blue_slice_pick_shows_gamut_warning_with_clipped_swatch():
 
 
 def test_slice_projection_falls_back_to_clip_when_slice_hosts_no_in_gamut_point():
-    class _NoProjection:
+    class EmptySlice:
         def project_onto_slice(self, _lch):
             return None
 
-    intent = ColourIntent.from_lch(0.6, color_math.SRGB_MAX_CHROMA, 0.0)
-
-    result = SliceProjectionFallbackStrategy(_NoProjection()).resolve(intent)
-    clipped = ClippedSrgbFallbackStrategy().resolve(intent)
-
-    assert result.srgb8 == clipped.srgb8
-    np.testing.assert_allclose(result.resolved.paint_oklab, clipped.resolved.paint_oklab, atol=1e-12)
-    assert not result.in_gamut
+    intent = ColourIntent.from_lch(0.6, 0.4, 0.0)
+    result = SliceProjectionFallbackStrategy(EmptySlice()).resolve(intent)
+    assert result == ClippedSrgbFallbackStrategy().resolve(intent)

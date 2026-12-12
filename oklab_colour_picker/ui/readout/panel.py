@@ -57,7 +57,9 @@ class ReadoutPanel(QtWidgets.QWidget):
         self._row_l.valueChanged.connect(self._on_l_changed)
         self._row_c.valueChanged.connect(self._on_c_changed)
         self._row_h.valueChanged.connect(self._on_h_changed)
-        for row in self._rows.as_tuple():
+        for row, name in zip(self._rows.as_tuple(), ("Lightness", "Chroma", "Hue")):
+            row.spin.setAccessibleName(name)
+            row.slider.setAccessibleName(f"{name} slider")
             row.editStarted.connect(self._begin_edit)
             row.editCancelled.connect(self._cancel_edit)
 

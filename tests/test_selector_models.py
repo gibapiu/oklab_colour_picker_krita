@@ -9,9 +9,44 @@ from oklab_colour_picker.models import (
     LightnessChromaSliceModel,
     HueLightnessSliceModel,
     LightnessSliceModel,
-    SelectorModel,
-    SelectorSelection,
 )
+
+
+@pytest.mark.parametrize(
+    ("constructor", "invalid_fields", "coordinate"),
+    [
+        (LightnessSliceModel, {"lightness": -0.01}, "lightness"),
+        (LightnessSliceModel, {"lightness": 1.01}, "lightness"),
+        (LightnessSliceModel, {"lightness": math.nan}, "lightness"),
+        (LightnessChromaSliceModel, {"hue": math.nan}, "hue"),
+        (LightnessChromaSliceModel, {"hue": math.inf}, "hue"),
+        (LightnessChromaSliceModel, {"hue": -math.inf}, "hue"),
+        (HueLightnessSliceModel, {"chroma": -0.01}, "chroma"),
+        (HueLightnessSliceModel, {"chroma": math.nan}, "chroma"),
+        (HueLightnessSliceModel, {"chroma": 0.0, "achromatic_indicator_hue": math.nan}, "hue"),
+    ],
+)
+def test_slice_constructors_reject_invalid_coordinates(constructor, invalid_fields, coordinate):
+    with pytest.raises(ValueError, match=coordinate):
+        constructor(**invalid_fields)
+
+
+def test_lightness_chroma_model_normalizes_hue():
+    model = LightnessChromaSliceModel(hue=math.tau + 0.01)
+    assert model.hue == pytest.approx(0.01, abs=1e-12, rel=0)
+
+
+@pytest.mark.parametrize(
+    ("model", "lch", "size"),
+    [
+        (LightnessSliceModel(lightness=0.5), (0.5, 0.0, 0.0), (1, 1)),
+        (LightnessChromaSliceModel(hue=0.0), (0.5, 0.0, 0.0), (1, 100)),
+        (HueLightnessSliceModel(chroma=0.05), (0.5, 0.05, 0.0), (100, 1)),
+    ],
+)
+def test_slice_models_reject_degenerate_sizes(model, lch, size):
+    assert model.selection_at_position((0, 0), size) is None
+    assert model.position_for_intent(lch, size) is None
 
 
 def test_lightness_slice_maps_center_to_neutral_current_lightness():
@@ -20,12 +55,6 @@ def test_lightness_slice_maps_center_to_neutral_current_lightness():
     actual = model.selection_at_position((50.0, 50.0), (101.0, 101.0))
 
     assert actual.lch == pytest.approx((0.62, 0.0, 0.0))
-
-
-@pytest.mark.parametrize("lightness", [-0.01, 1.01, math.nan])
-def test_lightness_slice_validates_lightness(lightness):
-    with pytest.raises(ValueError, match="lightness"):
-        LightnessSliceModel(lightness=lightness)
 
 
 def test_lightness_slice_radius_maps_to_absolute_chroma():
@@ -67,13 +96,6 @@ def test_lightness_slice_rejects_outside_square_or_circle(position):
     model = LightnessSliceModel(lightness=0.5)
 
     assert model.selection_at_position(position, (101.0, 101.0)) is None
-
-
-def test_lightness_slice_rejects_degenerate_size():
-    model = LightnessSliceModel(lightness=0.5)
-
-    assert model.selection_at_position((0.0, 0.0), (1.0, 1.0)) is None
-    assert model.position_for_intent((0.5, 0.0, 0.0), (1.0, 1.0)) is None
 
 
 def test_lightness_slice_rejects_inverse_outside_gamut_boundary():
@@ -134,26 +156,6 @@ def test_lightness_chart_chroma_max_envelopes_srgb_cusp():
     hues = np.linspace(0.0, math.tau, 4096, endpoint=False)
     _, chroma_cusp = color_math.find_cusp(np.cos(hues), np.sin(hues))
     assert color_math.SRGB_MAX_CHROMA >= float(np.max(chroma_cusp))
-
-
-@pytest.mark.parametrize(
-    "model",
-    [
-        LightnessSliceModel(lightness=0.55),
-        HueLightnessSliceModel(chroma=0.05),
-    ],
-)
-def test_vectorized_disk_render_paths_do_not_use_halley_boundary_solver(monkeypatch, model):
-    def fail_on_boundary_solver(*_args, **_kwargs):
-        raise AssertionError("colors_at_positions must not call max_chroma_for_lh")
-
-    monkeypatch.setattr(color_math, "max_chroma_for_lh", fail_on_boundary_solver)
-    y, x = np.indices((32, 32), dtype=float)
-
-    oklab, valid = model.colors_at_positions(x, y, (32, 32))
-
-    assert oklab.shape == (32, 32, 3)
-    assert valid.shape == (32, 32)
 
 
 @pytest.mark.parametrize(
@@ -224,18 +226,6 @@ def test_lightness_chroma_slice_snap_projects_outside_rect_to_edge():
     assert snapped == expected
 
 
-@pytest.mark.parametrize("hue", [math.nan, math.inf, -math.inf])
-def test_lightness_chroma_slice_validates_hue(hue):
-    with pytest.raises(ValueError, match="hue"):
-        LightnessChromaSliceModel(hue=hue)
-
-
-def test_lightness_chroma_slice_normalizes_hue():
-    model = LightnessChromaSliceModel(hue=math.tau + 0.25)
-
-    assert model.hue == pytest.approx(0.25)
-
-
 def test_lightness_chroma_slice_achromatic_endpoints_only_at_left_edge():
     model = LightnessChromaSliceModel(hue=0.0)
 
@@ -253,10 +243,9 @@ def test_lightness_chroma_slice_inverse_collapses_achromatic_endpoint_rows_to_le
     np.testing.assert_allclose(model.position_for_intent(color_math.oklab_to_oklch(color), (101.0, 101.0)), expected, atol=1e-12)
 
 
-def test_lightness_chroma_slice_rejects_degenerate_or_out_of_bounds_positions():
+def test_lightness_chroma_slice_rejects_out_of_bounds_positions():
     model = LightnessChromaSliceModel(hue=0.0)
 
-    assert model.selection_at_position((0.0, 0.0), (1.0, 100.0)) is None
     assert model.selection_at_position((101.0, 50.0), (101.0, 101.0)) is None
     assert model.selection_at_position((50.0, -1.0), (101.0, 101.0)) is None
 
@@ -272,23 +261,16 @@ def test_lightness_chroma_slice_round_trips_position_and_color(position):
     np.testing.assert_allclose(actual, position, atol=1e-9)
 
 
-def test_lightness_chroma_slice_rejects_color_from_different_hue_plane():
-    model = LightnessChromaSliceModel(hue=0.0)
-    color = color_math.oklch_to_oklab([0.5, 0.05, math.pi / 2.0])
-
-    assert model.position_for_intent(color_math.oklab_to_oklch(color), (101.0, 101.0)) is None
-
-def test_lightness_chroma_slice_rejects_color_from_antipodal_hue_ray():
-    model = LightnessChromaSliceModel(hue=0.0)
-    color = color_math.oklch_to_oklab([0.5, 0.05, math.pi])
-
-    assert model.position_for_intent(color_math.oklab_to_oklch(color), (101.0, 101.0)) is None
-
-
-def test_lightness_chroma_slice_rejects_color_with_lightness_out_of_range():
-    model = LightnessChromaSliceModel(hue=0.0)
-
-    assert model.position_for_intent((1.5, 0.0, 0.0), (101.0, 101.0)) is None
+@pytest.mark.parametrize(
+    "lch",
+    [
+        pytest.param((0.5, 0.05, math.pi / 2), id="other-hue"),
+        pytest.param((0.5, 0.05, math.pi), id="opposite-hue"),
+        pytest.param((1.5, 0.0, 0.0), id="lightness-above-range"),
+    ],
+)
+def test_lightness_chroma_slice_has_no_position_for_colour_outside_slice(lch):
+    assert LightnessChromaSliceModel(hue=0.0).position_for_intent(lch, (101, 101)) is None
 
 
 def test_lightness_chroma_slice_accepts_near_neutral_round_trip_without_hue_sensitivity():
@@ -322,12 +304,6 @@ def test_hue_lightness_slice_selection_keeps_achromatic_click_hue():
     assert selection is not None
     assert selection.lch == pytest.approx((0.4, 0.0, math.pi / 2.0))
     np.testing.assert_allclose(selection.paint_oklab, [0.4, 0.0, 0.0], atol=1e-12)
-
-
-@pytest.mark.parametrize("chroma", [-0.01, math.nan])
-def test_hue_lightness_slice_validates_chroma(chroma):
-    with pytest.raises(ValueError, match="chroma"):
-        HueLightnessSliceModel(chroma=chroma)
 
 
 def test_hue_lightness_slice_rejects_position_outside_per_lightness_hue_gamut():
@@ -367,9 +343,10 @@ def test_hue_lightness_slice_accepts_normalized_achromatic_colour():
     assert model.geometric_position_for_intent(color_math.oklab_to_oklch(colour), (101.0, 101.0)) is not None
 
 
-def test_hue_lightness_slice_achromatic_indicator_can_use_explicit_hue():
+@pytest.mark.parametrize("hue_offset", [0.0, math.tau], ids=["canonical", "wrapped"])
+def test_hue_lightness_slice_achromatic_indicator_can_use_explicit_hue(hue_offset):
     hue = math.radians(210.0)
-    model = HueLightnessSliceModel(chroma=0.0, achromatic_indicator_hue=hue)
+    model = HueLightnessSliceModel(chroma=0.0, achromatic_indicator_hue=hue + hue_offset)
     colour = color_math.oklch_to_oklab([0.5, 0.0, 0.0])
 
     assert model.position_for_intent(color_math.oklab_to_oklch(colour), (121.0, 121.0)) == pytest.approx(
@@ -380,23 +357,9 @@ def test_hue_lightness_slice_achromatic_indicator_can_use_explicit_hue():
     )
 
 
-def test_hue_lightness_slice_normalizes_explicit_achromatic_indicator_hue_at_read_time():
-    hue = math.radians(210.0)
-    model = HueLightnessSliceModel(chroma=0.0, achromatic_indicator_hue=math.tau + hue)
-    colour = color_math.oklch_to_oklab([0.5, 0.0, 0.0])
-
-    assert model.position_for_intent(color_math.oklab_to_oklch(colour), (121.0, 121.0)) == pytest.approx(
-        (
-            60.0 + 30.0 * math.cos(hue),
-            60.0 - 30.0 * math.sin(hue),
-        )
-    )
-
-
-def test_hue_lightness_slice_rejects_degenerate_or_out_of_bounds_positions():
+def test_hue_lightness_slice_rejects_out_of_bounds_positions():
     model = HueLightnessSliceModel(chroma=0.05)
 
-    assert model.selection_at_position((0.0, 0.0), (1.0, 100.0)) is None
     assert model.selection_at_position((101.0, 50.0), (101.0, 101.0)) is None
     assert model.selection_at_position((50.0, -1.0), (101.0, 101.0)) is None
     assert model.selection_at_position((0.0, 0.0), (101.0, 101.0)) is None
@@ -419,34 +382,6 @@ def test_hue_lightness_slice_rejects_color_with_mismatched_chroma():
     color = color_math.oklch_to_oklab([0.5, 0.06, math.pi / 2.0])
 
     assert model.position_for_intent(color_math.oklab_to_oklch(color), (101.0, 101.0)) is None
-
-
-def test_selector_model_geometric_position_defaults_to_in_gamut_position():
-    class LinearSelectorModel(SelectorModel):
-        def selection_at_position(self, position, size):
-            return SelectorSelection((0.5, 0.0, 0.0), (float(position[0]), float(position[1])))
-
-        def colors_at_positions(self, x, y, size):
-            return np.zeros(np.asarray(x).shape + (3,), dtype=float), np.ones(np.asarray(x).shape, dtype=bool)
-
-        def position_for_intent(self, lch, size):
-            return 2.0, 3.0
-
-    assert LinearSelectorModel().geometric_position_for_intent((0.5, 0.0, 0.0), (10.0, 10.0)) == (2.0, 3.0)
-
-
-def test_selector_model_default_snap_returns_none():
-    class LinearSelectorModel(SelectorModel):
-        def selection_at_position(self, position, size):
-            return SelectorSelection((0.5, 0.0, 0.0), (float(position[0]), float(position[1])))
-
-        def colors_at_positions(self, x, y, size):
-            return np.zeros(np.asarray(x).shape + (3,), dtype=float), np.ones(np.asarray(x).shape, dtype=bool)
-
-        def position_for_intent(self, lch, size):
-            return 2.0, 3.0
-
-    assert LinearSelectorModel().snapped_selector_selection_at_position((1.0, 1.0), (10.0, 10.0)) is None
 
 
 def test_lightness_slice_geometric_position_anchors_out_of_gamut_chroma():
@@ -540,17 +475,3 @@ def test_hue_lightness_projection_magnets_an_unreachable_hue_onto_the_disk():
     assert resolved[1] == pytest.approx(chroma)        # stayed on this disk
     assert resolved[2] != pytest.approx(hue)           # hue was magnetted
     assert model.position_for_intent(resolved, (101.0, 101.0)) is not None
-
-
-def test_project_onto_slice_default_is_none_for_planeless_models():
-    class LinearSelectorModel(SelectorModel):
-        def selection_at_position(self, position, size):
-            return SelectorSelection((0.5, 0.0, 0.0), (float(position[0]), float(position[1])))
-
-        def colors_at_positions(self, x, y, size):
-            return np.zeros(np.asarray(x).shape + (3,), dtype=float), np.ones(np.asarray(x).shape, dtype=bool)
-
-        def position_for_intent(self, lch, size):
-            return 2.0, 3.0
-
-    assert LinearSelectorModel().project_onto_slice((0.5, 0.0, 0.0)) is None

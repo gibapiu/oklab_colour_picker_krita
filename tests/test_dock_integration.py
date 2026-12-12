@@ -8,7 +8,7 @@ pytestmark = pytest.mark.qt
 
 from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtWidgets
 
-from tests.qt_helpers import send_mouse
+from tests.qt_helpers import accessible_child, send_mouse
 from oklab_colour_picker.app.selector_model_cache import SelectorMode
 from oklab_colour_picker.domain import color_math
 from oklab_colour_picker.domain.colour_presentation import (
@@ -23,6 +23,8 @@ from oklab_colour_picker.app.controller import (
     normalize_oklab_for_krita,
 )
 from oklab_colour_picker.ui.dock import ColourPickerDockPanel
+from oklab_colour_picker.ui.readout.axis import GradientSlider
+from oklab_colour_picker.ui.readout.panel import ReadoutPanel
 from oklab_colour_picker.ui.selectors import HueLightnessSliceDiskWidget
 from tests.helpers import presented_colour
 
@@ -182,21 +184,16 @@ def test_achromatic_hue_slider_moves_hue_lightness_selector_indicator(qtbot):
     send_mouse(active, "press", click)
     send_mouse(active, "release", click)
 
-    row = panel._readout_panel._row_h
-    slider = row.slider
+    slider = accessible_child(panel, GradientSlider, "Hue slider")
     track = slider.track_rect()
-    target_x = track.left() + QtWidgets.QStyle.sliderPositionFromValue(
-        slider.minimum(),
-        slider.maximum(),
-        row._value_to_slider(210.0),
-        max(1, track.width() - 1),
-    )
+    target_x = track.left() + round((track.width() - 1) * 210 / 360)
     target = QtCore.QPoint(target_x, track.center().y())
     send_mouse(slider, "press", target)
     send_mouse(slider, "release", target)
 
-    hue = math.radians(panel._readout_panel._row_h.value())
-    lightness = panel._readout_panel._row_l.value()
+    displayed_hue = accessible_child(panel, QtWidgets.QDoubleSpinBox, "Hue").value()
+    hue = math.radians(displayed_hue)
+    lightness = accessible_child(panel, QtWidgets.QDoubleSpinBox, "Lightness").value()
     radius = (1.0 - lightness) * 60.0
     assert active.indicator_position() == pytest.approx(
         (
@@ -205,7 +202,7 @@ def test_achromatic_hue_slider_moves_hue_lightness_selector_indicator(qtbot):
         ),
         abs=1.0,
     )
-    assert panel._readout_panel._row_h.value() == pytest.approx(210.0, abs=0.75)
+    assert displayed_hue == pytest.approx(210.0, abs=0.75)
 
 
 def test_seeded_chromatic_hue_positions_later_achromatic_hue_lightness_indicator(qtbot):
@@ -221,7 +218,7 @@ def test_seeded_chromatic_hue_positions_later_achromatic_hue_lightness_indicator
 
     panel.set_selected_colour(grey, committed=False)
 
-    assert panel._readout_panel.hue_intent == pytest.approx(hue)
+    assert panel.findChild(ReadoutPanel).hue_intent == pytest.approx(hue)
     assert active.indicator_position() == pytest.approx(
         (
             60.0 + 30.0 * math.cos(hue),
@@ -336,10 +333,13 @@ def test_achromatic_hue_lightness_pick_carries_click_hue_to_controller(qtbot):
 
 def _assert_readout_matches(panel: ColourPickerDockPanel, colour) -> None:
     lightness, chroma, hue = ColourIntent.from_value(colour).selector_lch
-    readout = panel._readout_panel
-    assert readout._row_l.value() == pytest.approx(lightness, abs=1e-3)
-    assert readout._row_c.value() == pytest.approx(chroma, abs=1e-3)
-    assert readout._row_h.value() == pytest.approx(math.degrees(hue), abs=0.1)
+    for name, expected, tolerance in (
+        ("Lightness", lightness, 1e-3),
+        ("Chroma", chroma, 1e-3),
+        ("Hue", math.degrees(hue), 0.1),
+    ):
+        field = accessible_child(panel, QtWidgets.QDoubleSpinBox, name)
+        assert field.value() == pytest.approx(expected, abs=tolerance)
 
 
 class FakeController:

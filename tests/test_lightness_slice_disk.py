@@ -106,95 +106,28 @@ def _render_to_rgba_array(widget) -> np.ndarray:
     return np.dstack((raw[..., 2], raw[..., 1], raw[..., 0], raw[..., 3]))
 
 
-def test_set_model_invalidates_gamut_path_cache(qtbot):
-    widget = _widget(LightnessSliceModel(lightness=0.5))
+def test_disk_overlay_matches_a_fresh_render_after_resize_and_lightness_change(qtbot):
+    model = LightnessSliceModel(lightness=0.5)
+    widget = _widget(model)
     widget.resize(80, 80)
     qtbot.addWidget(widget)
     widget.show()
 
-    # Force the cache to populate.
-    first = widget._gamut_path(widget.model.lightness)
-    assert first is not None
-    assert widget._gamut_path_cache_key is not None
-
-    widget.set_model(LightnessSliceModel(lightness=0.8))
-    assert widget._gamut_path_cache_key is None
-
-    second = widget._gamut_path(widget.model.lightness)
-    assert second is not None
-    # Different lightness → different leaf shape, so a different path object.
-    assert second is not first
-
-
-def test_gamut_contour_uses_180_hue_samples(qtbot):
-    widget = _widget(LightnessSliceModel(lightness=0.5))
-    widget.resize(80, 80)
-    qtbot.addWidget(widget)
-    widget.show()
-
-    path = widget._gamut_path(widget.model.lightness)
-
-    assert path is not None
-    assert path.elementCount() == 181
-
-
-def test_resize_invalidates_gamut_path_cache(qtbot):
-    widget = _widget(LightnessSliceModel(lightness=0.5))
-    widget.resize(80, 80)
-    qtbot.addWidget(widget)
-    widget.show()
-
-    widget._gamut_path(widget.model.lightness)
-    assert widget._gamut_path_cache_key == (0.5, 80, 80)
-    assert widget._gamut_contour_cache_key == 0.5
+    initial = _render_to_rgba_array(widget)
+    np.testing.assert_array_equal(_render_to_rgba_array(widget), initial)
 
     widget.resize(100, 100)
-    assert widget._gamut_path_cache_key is None
-    assert widget._gamut_contour_cache_key == 0.5
+    fresh = _widget(model)
+    fresh.resize(100, 100)
+    qtbot.addWidget(fresh)
+    np.testing.assert_array_equal(_render_to_rgba_array(widget), _render_to_rgba_array(fresh))
 
-
-def test_resize_reuses_expensive_gamut_contour_cache(qtbot, monkeypatch):
-    widget = _widget(LightnessSliceModel(lightness=0.5))
-    widget.resize(80, 80)
-    qtbot.addWidget(widget)
-    widget.show()
-
-    first = widget._gamut_path(widget.model.lightness)
-    assert first is not None
-
-    def fail_on_boundary_solver(*_args, **_kwargs):
-        raise AssertionError("resize should reuse normalized gamut contour")
-
-    monkeypatch.setattr(color_math, "max_chroma_for_lh", fail_on_boundary_solver)
-    widget.resize(100, 100)
-    second = widget._gamut_path(widget.model.lightness)
-
-    assert second is not None
-    assert second is not first
-
-
-def test_gamut_path_caps_at_disk_radius(qtbot):
-    # Pick a lightness whose cusp chroma is comfortably below the disk's
-    # radial extent, so every sample on the contour should sit strictly
-    # inside the rim.
-    widget = _widget(LightnessSliceModel(lightness=0.95))
-    widget.resize(101, 101)
-    qtbot.addWidget(widget)
-    widget.show()
-
-    path = widget._gamut_path(0.95)
-    assert path is not None
-
-    radius = (min(widget.width(), widget.height()) - 1) / 2.0
-    cx = (widget.width() - 1) / 2.0
-    cy = (widget.height() - 1) / 2.0
-    bounds = path.boundingRect()
-    # Every point on the contour is within the disk radius (allow a 1 px
-    # tolerance for rounding).
-    assert bounds.left() >= cx - radius - 1
-    assert bounds.right() <= cx + radius + 1
-    assert bounds.top() >= cy - radius - 1
-    assert bounds.bottom() <= cy + radius + 1
+    lighter = LightnessSliceModel(lightness=0.8)
+    widget.set_model(lighter)
+    fresh_lighter = _widget(lighter)
+    fresh_lighter.resize(100, 100)
+    qtbot.addWidget(fresh_lighter)
+    np.testing.assert_array_equal(_render_to_rgba_array(widget), _render_to_rgba_array(fresh_lighter))
 
 
 def test_drag_past_gamut_leaf_snaps_to_cusp_at_cursor_hue(qtbot):

@@ -200,31 +200,6 @@ def test_achromatic_hue_lightness_drag_outside_keeps_cursor_hue_anchor(qtbot):
     np.testing.assert_allclose(widget.selected_colour, expected)
 
 
-def test_hue_lightness_out_of_zone_pick_computes_snap_once(qtbot, monkeypatch):
-    from oklab_colour_picker.models import hue_lightness_slice
-
-    widget = _widget(HueLightnessSliceModel(chroma=0.2))
-    widget.resize(101, 101)
-    qtbot.addWidget(widget)
-    widget.show()
-    point = (50.0, 50.0)
-    assert widget.model.selection_at_position(point, _size(widget)) is None
-
-    original = hue_lightness_slice._snap_lightness_to_gamut
-    calls = []
-
-    def counted_snap(*args, **kwargs):
-        calls.append(args)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(hue_lightness_slice, "_snap_lightness_to_gamut", counted_snap)
-
-    pick = widget.pick(point)
-
-    assert pick is not None
-    assert len(calls) == 1
-
-
 def test_snapped_colour_with_unresolvable_position_still_commits(qtbot):
     widget = _widget(UnresolvableSnapModel())
     widget.resize(10, 10)

@@ -203,13 +203,8 @@ def test_axis_track_lightness_extremes_are_out_of_gamut_for_chroma():
 
 
 def test_axis_track_rejects_unknown_axis():
-    with pytest.raises(ValueError):
-        renderers.render_axis_track(
-            "Q",
-            (0.5, 0.0),
-            color_math.SRGB_MAX_CHROMA,
-            (32, 10),
-        )
+    with pytest.raises(ValueError, match="unknown axis"):
+        renderers.render_axis_track("Q", (0.5, 0.0), color_math.SRGB_MAX_CHROMA, (32, 10))
 
 
 def test_axis_track_hue_chroma_floor_lifts_neutral_colours():

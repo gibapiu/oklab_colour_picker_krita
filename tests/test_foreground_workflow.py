@@ -16,9 +16,11 @@ from oklab_colour_picker.infrastructure.krita_adapter import (
 )
 from oklab_colour_picker.infrastructure.qt_facade import QtCore, QtGui, QtWidgets
 from oklab_colour_picker.plugin import create_dock_widget_class
+from oklab_colour_picker.ui.readout.axis import GradientSlider
+from oklab_colour_picker.ui.readout.panel import ReadoutPanel
 from oklab_colour_picker.ui.readout.swatch import UnifiedSwatch
 from tests.helpers import FakeForegroundTimer
-from tests.qt_helpers import focus_event, key_event, mouse_event
+from tests.qt_helpers import accessible_child, focus_event, key_event, mouse_event, rendered_rgb
 
 
 ORIGINAL = "#754961"
@@ -518,42 +520,50 @@ def test_revert_restores_confirmed_colour_after_drag(qtbot, picker, poll_timer, 
 
 def test_selector_drag_coalesces_gradients_and_refreshes_at_release(qtbot, picker, monkeypatch):
     window, _, panel, hex_field, _ = picker
-    readout = panel._readout_panel
+    readout = panel.findChild(ReadoutPanel)
+    slider = accessible_child(readout, GradientSlider, "Lightness slider")
+    chroma_field = accessible_child(readout, QtWidgets.QDoubleSpinBox, "Chroma")
     widget, start, end = _drag_target(panel, "selector")
     middle = start + (end - start) / 2
-    monkeypatch.setattr(readout, "screen", lambda: SimpleNamespace(refreshRate=lambda: 20.0))
-    qtbot.waitUntil(lambda: not readout._track_timer.isActive())
-    refreshes = []
-    monkeypatch.setattr(
-        readout._track_presenter, "refresh", lambda _rows, *lch: refreshes.append(lch)
-    )
+    refresh_rate = 4.0
+    monkeypatch.setattr(readout, "screen", lambda: SimpleNamespace(refreshRate=lambda: refresh_rate))
 
+    def track_colours():
+        track = slider.track_rect()
+        points = (
+            QtCore.QPoint(track.left() + round((track.width() - 1) * fraction), track.center().y())
+            for fraction in (0.35, 0.65, 0.8)
+        )
+        return rendered_rgb(slider, *points)
+
+    original_track = track_colours()
     _mouse(widget, "press", start)
-    first_hex = hex_field.text()
-    first = panel._current_snapshot.colour
-    assert refreshes == [first.selector_lch]
-
     _mouse(widget, "move", start + (end - start) / 4)
+    qtbot.waitUntil(lambda: track_colours() != original_track)
+    first_hex = hex_field.text()
+    first_track = track_colours()
+
     _mouse(widget, "move", middle)
-    preview = panel._current_snapshot.colour
-    assert refreshes == [first.selector_lch]
+    latest = start + (end - start) * 3 / 4
+    _mouse(widget, "move", latest)
+    selection = widget.intent_at((latest.x(), latest.y()))
+    assert selection is not None
+    assert track_colours() == first_track
     assert hex_field.text() != first_hex
-    assert readout._row_c.value() == pytest.approx(preview.intent.chroma, abs=0.001)
-    assert widget.indicator_position() == (middle.x(), middle.y())
+    assert chroma_field.value() == pytest.approx(selection.chroma, abs=0.001)
+    assert widget.indicator_position() == (latest.x(), latest.y())
 
-    qtbot.waitUntil(lambda: len(refreshes) == 2)
-    assert refreshes == [first.selector_lch, preview.selector_lch]
-
+    qtbot.waitUntil(lambda: track_colours() != first_track)
+    preview_track = track_colours()
     _mouse(widget, "move", start)
-    assert len(refreshes) == 2
+    assert track_colours() == preview_track
     _mouse(widget, "release", end)
     QtWidgets.QApplication.processEvents()
-    assert len(refreshes) == 3
-    assert refreshes[-1] == panel._current_snapshot.colour.selector_lch
-    assert refreshes[-1] != preview.selector_lch
+    committed_track = track_colours()
+    assert committed_track != preview_track
     assert hex_field.text() == window.foreground
-    qtbot.waitUntil(lambda: not readout._track_timer.isActive())
-    assert len(refreshes) == 3
+    qtbot.wait(round(1000 / refresh_rate) + 50)
+    assert track_colours() == committed_track
 
 
 def test_revert_alternates_between_the_last_two_colours(qtbot, picker):

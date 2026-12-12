@@ -74,3 +74,22 @@ def send_focus(widget, kind: str) -> None:
     """Dispatch a focus ``"in"|"out"`` event to ``widget``."""
 
     QtCore.QCoreApplication.sendEvent(widget, focus_event(kind))
+
+
+def accessible_child(widget, widget_type, name):
+    for child in widget.findChildren(widget_type):
+        if child.accessibleName() == name:
+            return child
+    raise AssertionError(f"No {widget_type.__name__} named {name!r}")
+
+
+def rendered_rgb(widget, *points):
+    """Sample logical widget coordinates from a rendered test image."""
+    image = QtGui.QImage(widget.size(), QtGui.QImage.Format.Format_RGBA8888)
+    image.fill(0)
+    widget.render(image)
+    pixels = image.constBits()
+    pixels.setsize(image.sizeInBytes())
+    data = memoryview(pixels)
+    offsets = (point.y() * image.bytesPerLine() + 4 * point.x() for point in points)
+    return tuple(tuple(data[offset:offset + 3]) for offset in offsets)
