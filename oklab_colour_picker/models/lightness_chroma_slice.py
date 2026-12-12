@@ -92,9 +92,13 @@ class LightnessChromaSliceModel(SelectorModel):
             axis=-1,
         )
         oklab = color_math.oklch_to_oklab(oklch)
-        valid = in_bounds & color_math.in_srgb_gamut(
-            color_math.oklab_to_srgb(oklab), epsilon=1e-6
-        )
+        if lightness.ndim == 2 and np.all(lightness == lightness[:, :1]):
+            max_chroma = color_math.max_chroma_for_lh(lightness[:, :1], self.hue)
+        else:
+            row_lightness, row_indices = np.unique(lightness.ravel(), return_inverse=True)
+            row_max_chroma = color_math.max_chroma_for_lh(row_lightness, self.hue)
+            max_chroma = row_max_chroma[row_indices].reshape(lightness.shape)
+        valid = in_bounds & (chroma <= max_chroma + CHROMA_EPSILON)
         return oklab, valid
 
     def position_for_intent(self, lch: OKLCh, size: Sequence[float]) -> Position | None:

@@ -100,6 +100,58 @@ def test_lightness_chroma_slice_renderer_alpha_marks_per_hue_gamut():
     assert np.count_nonzero(rgba[..., 3] == 255) > 0
 
 
+def test_lightness_chroma_slice_renders_vivid_blue_gap():
+    size = (326, 101)
+    y = 55
+    x_grid = np.arange(size[0])[None, :]
+    y_grid = np.arange(size[1])[:, None]
+    for hue in np.deg2rad([264.05, 264.0525, 264.06, 264.10, 264.15, 264.20, 264.25]):
+        model = LightnessChromaSliceModel(hue=hue)
+        rgba = render_rgba(model, size)
+        visible = rgba[..., 3] == 255
+        assert np.all(visible[:, 0])
+        assert np.all(visible[:, 1:] <= visible[:, :-1])
+
+        selections = [model.selection_at_position((x, y), size) for x in range(size[0])]
+        np.testing.assert_array_equal(visible[y], [selection is not None for selection in selections])
+        requested_oklab, _ = model.colors_at_positions(x_grid, y_grid, size)
+        requested_rgb = color_math.oklab_to_srgb(requested_oklab[visible])
+        np.testing.assert_allclose(
+            rgba[visible, :3] / 255.0, requested_rgb, atol=0.012, rtol=0.0
+        )
+
+
+def test_vivid_blue_gap_is_selectable_but_hatched_on_chroma_track():
+    hue = math.radians(264.0629)
+    model = LightnessChromaSliceModel(hue=hue)
+    size = (326, 101)
+    x, y = 290, 55
+    rgba = render_rgba(model, size)
+    track = renderers.render_axis_track(
+        renderers.AXIS_C, (0.45, hue), color_math.SRGB_MAX_CHROMA, (size[0], 12)
+    )
+
+    assert rgba[y, x, 3] == 255
+    assert np.any(track[0, x] != track[4, x])
+
+
+def test_lightness_chroma_mask_solves_boundary_once_per_row(monkeypatch):
+    solve = color_math.max_chroma_for_lh
+    solved_lightness = []
+
+    def record_lightness(lightness, hue):
+        solved_lightness.extend(np.ravel(lightness))
+        return solve(lightness, hue)
+
+    monkeypatch.setattr(color_math, "max_chroma_for_lh", record_lightness)
+    width, height = 326, 101
+    y, x = np.indices((height, width))
+    model = LightnessChromaSliceModel(hue=math.radians(264.0629))
+    model.colors_at_positions(x, y, (width, height))
+
+    np.testing.assert_allclose(sorted(solved_lightness), np.linspace(0, 1, height))
+
+
 def test_hue_lightness_slice_renderer_alpha_marks_fixed_chroma_gamut():
     model = HueLightnessSliceModel(chroma=0.15)
     rgba = render_rgba(model, (101, 101))

@@ -2,7 +2,9 @@ import math
 
 import numpy as np
 
+from oklab_colour_picker.app.readout_presenter import ReadoutPresenter
 from oklab_colour_picker.domain import color_math
+from oklab_colour_picker.domain.colour_presentation import ColourPresenter
 from oklab_colour_picker.domain.colour_state import ColourIntent
 from oklab_colour_picker.domain.gamut_fallback import (
     ClippedSrgbFallbackStrategy,
@@ -61,6 +63,18 @@ def test_slice_projection_lands_out_of_gamut_colour_on_the_slice_leaf():
     assert result.resolved.selector_lch == model.project_onto_slice(intent.selector_lch)
     assert model.position_for_intent(result.resolved.selector_lch, (101.0, 101.0)) is not None
     assert result.srgb8 == tuple(int(v) for v in color_math.oklab_to_srgb8(result.resolved.paint_oklab))
+
+
+def test_vivid_blue_slice_pick_shows_gamut_warning_with_clipped_swatch():
+    model = LightnessChromaSliceModel(hue=math.radians(264.0629))
+    selection = model.selection_at_position((290, 55), (326, 101))
+    intent = ColourIntent.from_lch(*selection.lch)
+    present = ColourPresenter(SliceProjectionFallbackStrategy(model)).present(intent)
+    readout = ReadoutPresenter().present(present, previous=None)
+
+    assert readout.selector_lch == selection.lch
+    assert readout.out_of_gamut
+    assert readout.srgb8[0] == 0
 
 
 def test_slice_projection_falls_back_to_clip_when_slice_hosts_no_in_gamut_point():
