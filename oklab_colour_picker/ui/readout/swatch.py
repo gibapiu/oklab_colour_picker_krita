@@ -64,9 +64,11 @@ class UnifiedSwatch(QtWidgets.QWidget):
         self._oog_label.setFont(oog_font)
         self._oog_label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._oog_label.setToolTip("Out of sRGB gamut")
+        self._oog_label.setAccessibleName("Out of sRGB gamut")
         self._oog_label.setVisible(False)
 
         self._hex_edit = QtWidgets.QLineEdit(self)
+        self._hex_edit.setAccessibleName("Hex colour")
         self._hex_edit.setMaxLength(7)
         self._hex_edit.setValidator(
             QtGui.QRegularExpressionValidator(

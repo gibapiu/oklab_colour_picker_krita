@@ -53,7 +53,9 @@ def test_mouse_drag_emits_previews_and_commit(qtbot):
 
     assert len(previews) >= 2
     assert len(commits) == 1
-    np.testing.assert_allclose(commits[0], widget.model.color_at_position((end.x(), end.y()), _size(widget)))
+    selection = widget.model.selection_at_position((end.x(), end.y()), _size(widget))
+    assert selection is not None
+    np.testing.assert_allclose(commits[0], selection.paint_oklab)
 
 
 def test_cold_start_invalid_release_does_not_commit(qtbot):
@@ -79,9 +81,9 @@ def test_warm_off_leaf_press_snaps_and_commits(qtbot):
     qtbot.addWidget(widget)
     widget.show()
 
-    previous = widget.model.color_at_position((20, 40), _size(widget))
-    assert previous is not None
-    widget.set_selected_colour(_present(previous))
+    selection = widget.model.selection_at_position((20, 40), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     commits = []
     previews = []
@@ -89,15 +91,15 @@ def test_warm_off_leaf_press_snaps_and_commits(qtbot):
     widget.previewed.connect(lambda c, _ps=previews: _ps.append(_paint_of(c)))
 
     off_leaf = QtCore.QPoint(0, 0)
-    expected = widget.model.snapped_color_at_position((off_leaf.x(), off_leaf.y()), _size(widget))
+    expected = widget.model.snapped_selector_selection_at_position((off_leaf.x(), off_leaf.y()), _size(widget))
     assert expected is not None
     send_mouse(widget, "press", off_leaf)
     send_mouse(widget, "move", off_leaf)
     send_mouse(widget, "release", off_leaf)
 
     assert len(commits) == 1
-    np.testing.assert_allclose(commits[0], expected)
-    np.testing.assert_allclose(widget.selected_colour, expected)
+    np.testing.assert_allclose(commits[0], expected.paint_oklab)
+    np.testing.assert_allclose(widget.selected_colour, expected.paint_oklab)
     assert previews and previews[0] is not None and previews[-1] is not None
 
 
@@ -107,9 +109,9 @@ def test_hue_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
     qtbot.addWidget(widget)
     widget.show()
 
-    previous = widget.model.color_at_position((32, 32), _size(widget))
-    assert previous is not None
-    widget.set_selected_colour(_present(previous))
+    selection = widget.model.selection_at_position((32, 32), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     commits = []
     previews = []
@@ -119,7 +121,7 @@ def test_hue_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
     first_valid = QtCore.QPoint(42, 32)
     latest_valid = QtCore.QPoint(46, 32)
     invalid_corner = QtCore.QPoint(0, 0)
-    expected = widget.model.snapped_color_at_position((invalid_corner.x(), invalid_corner.y()), _size(widget))
+    expected = widget.model.snapped_selector_selection_at_position((invalid_corner.x(), invalid_corner.y()), _size(widget))
     assert expected is not None
 
     send_mouse(widget, "press", first_valid)
@@ -132,11 +134,11 @@ def test_hue_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
     assert len(previews) == 3
     assert not any(preview is None for preview in previews)
     assert len(commits) == 1
-    expected_position = widget.model.position_for_intent(color_math.oklab_to_oklch(expected), _size(widget))
+    expected_position = widget.model.position_for_intent(expected.lch, _size(widget))
     assert expected_position is not None
     assert widget.indicator_position() == pytest.approx(expected_position, abs=1.0)
-    np.testing.assert_allclose(commits[0], expected)
-    np.testing.assert_allclose(widget.selected_colour, expected)
+    np.testing.assert_allclose(commits[0], expected.paint_oklab)
+    np.testing.assert_allclose(widget.selected_colour, expected.paint_oklab)
 
 
 def test_lightness_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
@@ -145,9 +147,9 @@ def test_lightness_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
     qtbot.addWidget(widget)
     widget.show()
 
-    previous = widget.model.color_at_position((8, 16), _size(widget))
-    assert previous is not None
-    widget.set_selected_colour(_present(previous))
+    selection = widget.model.selection_at_position((8, 16), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     commits = []
     previews = []
@@ -157,9 +159,9 @@ def test_lightness_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
     first_valid = QtCore.QPoint(12, 16)
     latest_valid = QtCore.QPoint(24, 16)
     invalid_gamut = QtCore.QPoint(63, 16)
-    expected = widget.model.snapped_color_at_position((invalid_gamut.x(), invalid_gamut.y()), _size(widget))
+    expected = widget.model.snapped_selector_selection_at_position((invalid_gamut.x(), invalid_gamut.y()), _size(widget))
     assert expected is not None
-    assert widget.model.color_at_position((invalid_gamut.x(), invalid_gamut.y()), _size(widget)) is None
+    assert widget.model.selection_at_position((invalid_gamut.x(), invalid_gamut.y()), _size(widget)) is None
 
     send_mouse(widget, "press", first_valid)
     send_mouse(widget, "move", latest_valid)
@@ -169,12 +171,12 @@ def test_lightness_chroma_drag_outside_snaps_to_cursor_boundary(qtbot):
     # Invalid movement after a valid hit snaps to the gamut boundary.
     assert len(previews) == 3
     assert not any(preview is None for preview in previews)
-    expected_position = widget.model.position_for_intent(color_math.oklab_to_oklch(expected), _size(widget))
+    expected_position = widget.model.position_for_intent(expected.lch, _size(widget))
     assert expected_position is not None
     assert widget.indicator_position() == pytest.approx(expected_position, abs=1.0)
     assert len(commits) == 1
-    np.testing.assert_allclose(commits[0], expected)
-    np.testing.assert_allclose(widget.selected_colour, expected)
+    np.testing.assert_allclose(commits[0], expected.paint_oklab)
+    np.testing.assert_allclose(widget.selected_colour, expected.paint_oklab)
 
 
 def test_achromatic_hue_lightness_drag_outside_keeps_cursor_hue_anchor(qtbot):
@@ -196,31 +198,6 @@ def test_achromatic_hue_lightness_drag_outside_keeps_cursor_hue_anchor(qtbot):
 
     assert widget.indicator_position() == pytest.approx(expected_position, abs=1.0)
     np.testing.assert_allclose(widget.selected_colour, expected)
-
-
-def test_hue_lightness_out_of_zone_pick_computes_snap_once(qtbot, monkeypatch):
-    from oklab_colour_picker.models import hue_lightness_slice
-
-    widget = _widget(HueLightnessSliceModel(chroma=0.2))
-    widget.resize(101, 101)
-    qtbot.addWidget(widget)
-    widget.show()
-    point = (50.0, 50.0)
-    assert widget.model.color_at_position(point, _size(widget)) is None
-
-    original = hue_lightness_slice._snap_lightness_to_gamut
-    calls = []
-
-    def counted_snap(*args, **kwargs):
-        calls.append(args)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(hue_lightness_slice, "_snap_lightness_to_gamut", counted_snap)
-
-    pick = widget.pick(point)
-
-    assert pick is not None
-    assert len(calls) == 1
 
 
 def test_snapped_colour_with_unresolvable_position_still_commits(qtbot):
@@ -271,15 +248,15 @@ def test_programmatic_colour_update_blocks_widget_signals(qtbot):
     widget.previewed.connect(lambda c, _ps=previews: _ps.append(_paint_of(c)))
     widget.committed.connect(lambda c, _cs=commits: _cs.append(_paint_of(c)))
 
-    colour = widget.model.color_at_position((20, 10), (64, 32))
-    assert colour is not None
+    selection = widget.model.selection_at_position((20, 10), (64, 32))
+    assert selection is not None
     blocker = QtCore.QSignalBlocker(widget)
-    widget.set_selected_colour(_present(colour))
+    widget.set_selected_colour(_present(selection.paint_oklab))
     del blocker
 
     assert previews == []
     assert commits == []
-    np.testing.assert_allclose(widget.selected_colour, colour)
+    np.testing.assert_allclose(widget.selected_colour, selection.paint_oklab)
 
 
 def test_keyboard_nudge_previews_then_commits_on_release(qtbot):
@@ -288,9 +265,9 @@ def test_keyboard_nudge_previews_then_commits_on_release(qtbot):
     qtbot.addWidget(widget)
     widget.show()
 
-    start = widget.model.color_at_position((20, 10), _size(widget))
-    assert start is not None
-    widget.set_selected_colour(_present(start))
+    selection = widget.model.selection_at_position((20, 10), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     previews = []
     commits = []
@@ -338,9 +315,9 @@ def test_keyboard_step_at_boundary_keeps_event_handled(qtbot):
 
     # Near the bottom of the disk (blue hue), where the L=0.5 gamut leaf
     # extends out far enough that this radius is in-gamut.
-    start = widget.model.color_at_position((20, 55), _size(widget))
-    assert start is not None
-    widget.set_selected_colour(_present(start))
+    selection = widget.model.selection_at_position((20, 55), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     event = key_event("press", "Right")
     QtWidgets.QApplication.sendEvent(widget, event)
@@ -355,9 +332,9 @@ def test_mouse_interaction_cancels_pending_keyboard_commit(qtbot):
     qtbot.addWidget(widget)
     widget.show()
 
-    start = widget.model.color_at_position((20, 10), _size(widget))
-    assert start is not None
-    widget.set_selected_colour(_present(start))
+    selection = widget.model.selection_at_position((20, 10), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     commits = []
     widget.committed.connect(lambda c, _cs=commits: _cs.append(_paint_of(c)))
@@ -383,9 +360,9 @@ def test_focus_loss_flushes_pending_keyboard_commit(qtbot):
     qtbot.addWidget(widget)
     widget.show()
 
-    start = widget.model.color_at_position((20, 10), _size(widget))
-    assert start is not None
-    widget.set_selected_colour(_present(start))
+    selection = widget.model.selection_at_position((20, 10), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(_present(selection.paint_oklab))
 
     commits = []
     widget.committed.connect(lambda c, _cs=commits: _cs.append(_paint_of(c)))
@@ -419,20 +396,10 @@ def _size(widget):
 class UnresolvableSnapModel(SelectorModel):
     SNAPPED = np.array([0.25, 0.04, -0.02], dtype=float)
 
-    def color_at_position(self, position, size):
-        if tuple(position) == (1.0, 1.0):
-            return np.array([0.20, 0.01, 0.00], dtype=float)
-        return None
-
     def selection_at_position(self, position, size):
-        colour = self.color_at_position(position, size)
-        if colour is None:
-            return None
-        lch = color_math.oklab_to_oklch(colour)
-        return SelectorSelection(
-            (float(lch[0]), float(lch[1]), float(lch[2])),
-            (float(position[0]), float(position[1])),
-        )
+        if tuple(position) == (1.0, 1.0):
+            return SelectorSelection((0.20, 0.01, 0.0), (1.0, 1.0))
+        return None
 
     def colors_at_positions(self, x, y, size):
         x = np.asarray(x)

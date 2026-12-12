@@ -42,21 +42,9 @@ class LightnessSliceModel(SelectorModel):
     def __post_init__(self) -> None:
         _validate_lightness(self.lightness)
 
-    def color_at_position(self, position: Sequence[float], size: Sequence[float]) -> np.ndarray | None:
-        lch = self._lch_at_position(position, size)
-        if lch is None:
-            return None
-        return color_math.oklch_to_oklab(list(lch))
-
     def selection_at_position(
         self, position: Sequence[float], size: Sequence[float]
     ) -> SelectorSelection | None:
-        lch = self._lch_at_position(position, size)
-        if lch is None:
-            return None
-        return SelectorSelection(lch, (float(position[0]), float(position[1])))
-
-    def _lch_at_position(self, position: Sequence[float], size: Sequence[float]) -> OKLCh | None:
         geometry = circle_geometry(position, size)
         if geometry is None:
             return None
@@ -65,7 +53,8 @@ class LightnessSliceModel(SelectorModel):
         max_chroma = color_math.max_chroma_for_lh(self.lightness, hue)
         if chroma > max_chroma + CHROMA_EPSILON:
             return None
-        return (self.lightness, float(chroma), float(hue))
+        lch = (self.lightness, float(chroma), float(hue))
+        return SelectorSelection(lch, (float(position[0]), float(position[1])))
 
     def colors_at_positions(
         self,

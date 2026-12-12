@@ -36,44 +36,20 @@ def test_p1_model_position_colour_round_trip_is_stable_within_quantization(case,
     _name, model = case
     size = (width, height)
     position = (x_fraction * (width - 1.0), y_fraction * (height - 1.0))
-    colour = model.color_at_position(position, size)
-    assume(colour is not None)
+    selection = model.selection_at_position(position, size)
+    assume(selection is not None)
 
-    round_tripped_position = model.position_for_intent(color_math.oklab_to_oklch(colour), size)
-    assume(round_tripped_position is not None)
-    round_tripped_colour = model.color_at_position(round_tripped_position, size)
+    round_tripped_position = model.position_for_intent(selection.lch, size)
+    assert round_tripped_position is not None
+    round_tripped = model.selection_at_position(round_tripped_position, size)
 
-    assert round_tripped_colour is not None
+    assert round_tripped is not None
+    assert model.position_for_intent(round_tripped.lch, size) == pytest.approx(round_tripped_position)
     np.testing.assert_allclose(
-        normalize_oklab_for_krita(round_tripped_colour),
-        normalize_oklab_for_krita(colour),
+        normalize_oklab_for_krita(round_tripped.paint_oklab),
+        normalize_oklab_for_krita(selection.paint_oklab),
         atol=1e-12,
     )
-
-
-@settings(
-    max_examples=200,
-    derandomize=True,
-    deadline=None,
-    suppress_health_check=[HealthCheck.filter_too_much],
-)
-@given(
-    case=st.sampled_from(MODEL_CASES),
-    width=st.integers(min_value=16, max_value=96),
-    height=st.integers(min_value=16, max_value=96),
-    x_fraction=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
-    y_fraction=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
-)
-def test_p2_model_position_lookup_is_idempotent_for_same_colour(case, width, height, x_fraction, y_fraction):
-    _name, model = case
-    size = (width, height)
-    colour = model.color_at_position((x_fraction * (width - 1.0), y_fraction * (height - 1.0)), size)
-    assume(colour is not None)
-
-    once = model.position_for_intent(color_math.oklab_to_oklch(colour), size)
-    twice = model.position_for_intent(color_math.oklab_to_oklch(np.asarray(colour, dtype=float).copy()), size)
-
-    assert once == pytest.approx(twice)
 
 
 def test_edge_hue_wrap_position_is_stable_across_zero_tau():
@@ -94,11 +70,11 @@ def test_edge_lightness_chroma_slice_accepts_achromatic_lightness_boundaries(lig
     colour = color_math.oklch_to_oklab([lightness, 0.0, 0.0])
 
     position = model.position_for_intent(color_math.oklab_to_oklch(colour), (101, 101))
-    round_tripped = model.color_at_position((0.0, expected_y), (101, 101))
+    round_tripped = model.selection_at_position((0.0, expected_y), (101, 101))
 
     assert position == pytest.approx((0.0, expected_y), abs=1e-6)
     assert round_tripped is not None
-    np.testing.assert_allclose(round_tripped, colour, atol=1e-12)
+    np.testing.assert_allclose(round_tripped.paint_oklab, colour, atol=1e-12)
 
 
 @pytest.mark.parametrize("lightness", [0.0, 1.0])

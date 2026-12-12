@@ -48,14 +48,14 @@ def test_indicator_position_tracks_widget_resize(qtbot):
     widget = SelectorWidget(LightnessChromaSliceModel(hue=math.pi / 3.0))
     widget.resize(80, 40)
     qtbot.addWidget(widget)
-    colour = widget.model.color_at_position((30, 12), _size(widget))
-    assert colour is not None
-    widget.set_selected_colour(presented_colour(colour))
+    selection = widget.model.selection_at_position((30, 12), _size(widget))
+    assert selection is not None
+    widget.set_selected_colour(presented_colour(selection.paint_oklab))
 
     widget.resize(160, 90)
 
     expected = widget.model.position_for_intent(
-        color_math.oklab_to_oklch(colour),
+        selection.lch,
         _size(widget),
     )
     assert expected is not None
@@ -252,9 +252,6 @@ class InvalidPickModel:
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
-
-    def color_at_position(self, *args, **kwargs):
-        return None
 
     def selection_at_position(self, *args, **kwargs):
         return None
